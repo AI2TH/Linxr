@@ -25,11 +25,16 @@ ENV PATH=$PATH:${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform
 
 # Accept Android Licenses and Install SDK Platform/Build-Tools
 RUN yes | sdkmanager --licenses && \
-    sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+    sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
-# Install Flutter SDK
+# Install Flutter SDK. Keep FLUTTER_VERSION the same as flutter-version in
+# .github/workflows/ci.yml, so release builds and CI resolve the same packages.
+# Flutter 3.50+ needs Gradle 9.3.1; the Android project is on Gradle 8.11.1.
 ENV FLUTTER_HOME=/opt/flutter
-RUN curl -o /tmp/flutter.tar.xz https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.22.2-stable.tar.xz && \
+ARG FLUTTER_VERSION=3.44.0
+ARG FLUTTER_SHA256=e1ec95e6c550458a34de93580cb85dac24da0e9bedb9bb42811f050ac5a0c7d5
+RUN curl -fsSL -o /tmp/flutter.tar.xz https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_${FLUTTER_VERSION}-stable.tar.xz && \
+    echo "${FLUTTER_SHA256}  /tmp/flutter.tar.xz" | sha256sum -c - && \
     tar -xf /tmp/flutter.tar.xz -C /opt && \
     rm /tmp/flutter.tar.xz
 

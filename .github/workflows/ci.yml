@@ -22,7 +22,8 @@ jobs:
         with:
           channel: stable
           # Pinned: Flutter 3.50+ requires Gradle 9.3.1, and the Android
-          # project still uses the Gradle 8.11.1 wrapper.
+          # project still uses the Gradle 8.11.1 wrapper. Keep in step with
+          # FLUTTER_VERSION in docker/Dockerfile.build.
           flutter-version: '3.44.0'
           cache: true
       - run: flutter pub get
@@ -60,7 +61,8 @@ jobs:
         with:
           channel: stable
           # Pinned: Flutter 3.50+ requires Gradle 9.3.1, and the Android
-          # project still uses the Gradle 8.11.1 wrapper.
+          # project still uses the Gradle 8.11.1 wrapper. Keep in step with
+          # FLUTTER_VERSION in docker/Dockerfile.build.
           flutter-version: '3.44.0'
           cache: true
       # Writes android/local.properties (flutter.sdk, sdk.dir).

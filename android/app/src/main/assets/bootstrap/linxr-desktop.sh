@@ -58,9 +58,13 @@ MAX_RESTARTS=5
 MANAGED_MARK="linxr-desktop:managed"
 PRELOAD_SO="/usr/local/lib/liblinxr-pixbuf-preload.so"
 
+# Apps come from linxr-desktop app <id>. Keep api_server.py DESKTOP_APPS in sync.
 COMMON_PKGS="xvfb x11vnc novnc websockify dbus dbus-x11 font-dejavu font-misc-misc adwaita-icon-theme hicolor-icon-theme galculator xsetroot"
 OPENBOX_PKGS="openbox tint2 xterm pcmanfm mousepad"
-XFCE_PKGS="xfce4 xfce4-terminal thunar mousepad xfce4-appfinder xfce4-screenshooter xfce4-taskmanager font-noto gsettings-desktop-schemas xrdb"
+XFCE_PKGS="xfce4 xfce4-terminal thunar mousepad xfce4-appfinder xfce4-screenshooter xfce4-taskmanager xfce4-whiskermenu-plugin adw-gtk3 ristretto xarchiver htop bash-completion epiphany font-noto gsettings-desktop-schemas xrdb"
+DEBIAN_ROOT="/var/lib/linxr/debian"
+DEBIAN_HOST_PKGS="debootstrap debian-archive-keyring xz tar curl bash"
+DEBIAN_APT_PKGS="xfce4 xfce4-whiskermenu-plugin xfce4-terminal thunar mousepad ristretto xarchiver xfce4-appfinder xfce4-taskmanager galculator gnome-themes-extra arc-theme adwaita-icon-theme dbus-x11 sudo curl wget htop ca-certificates epiphany-browser fonts-dejavu"
 
 mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null
 
@@ -137,6 +141,7 @@ normalize_wm() {
     case "${1:-}" in
         ""|openbox|lightweight) echo openbox ;;
         xfce4|xfce|full) echo xfce4 ;;
+        debian|ubuntu|glibc) echo debian ;;
         *) return 1 ;;
     esac
 }
@@ -184,6 +189,7 @@ base_installed() {
 wm_installed() {
     case "$1" in
         xfce4) have xfwm4 && have xfce4-panel ;;
+        debian) [ -x "$DEBIAN_ROOT/usr/bin/xfwm4" ] && [ -x "$DEBIAN_ROOT/usr/bin/xfce4-panel" ] ;;
         *) have openbox ;;
     esac
 }
@@ -318,19 +324,122 @@ systray_icon_size = 22
 EOF
 }
 
+write_browser_wrapper() {
+    _r=${1:-}
+    mkdir -p "$_r/usr/local/bin" "$_r/usr/share/applications"
+    cat >"$_r/usr/local/bin/linxr-browser.tmp" <<'BEOF'
+#!/bin/sh
+if command -v chromium >/dev/null 2>&1; then
+    exec chromium --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"
+elif command -v chromium-browser >/dev/null 2>&1; then
+    exec chromium-browser --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"
+elif command -v firefox >/dev/null 2>&1; then
+    exec firefox "$@"
+elif command -v firefox-esr >/dev/null 2>&1; then
+    exec firefox-esr "$@"
+elif command -v epiphany >/dev/null 2>&1; then
+    exec epiphany "$@"
+elif command -v epiphany-browser >/dev/null 2>&1; then
+    exec epiphany-browser "$@"
+elif command -v netsurf >/dev/null 2>&1; then
+    exec netsurf "$@"
+fi
+echo "No web browser installed." >&2
+exit 1
+BEOF
+    chmod +x "$_r/usr/local/bin/linxr-browser.tmp" && mv "$_r/usr/local/bin/linxr-browser.tmp" "$_r/usr/local/bin/linxr-browser"
+
+    write_managed "$_r/usr/share/applications/linxr-browser.desktop" <<EOF
+# $MANAGED_MARK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Web Browser
+GenericName=Web Browser
+Comment=Browse the web (Chromium / Firefox / GNOME Web)
+Exec=/usr/local/bin/linxr-browser %U
+Icon=web-browser
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Terminal=false
+StartupNotify=true
+EOF
+}
+
+write_wallpaper() {
+    _wp=/etc/linxr/wallpaper.png
+    _wp_flag=/etc/linxr/.wallpaper_v1
+    if [ -f "$_wp_flag" ] && [ -s "$_wp" ]; then
+        return 0
+    fi
+    have python3 || return 0
+    mkdir -p /etc/linxr
+    python3 - "$_wp" <<'WPEOF'
+import struct, sys, zlib
+
+out = sys.argv[1]
+w, h = 1280, 720
+rows = bytearray()
+for y in range(h):
+    t = y / (h - 1)
+    rows.append(0)
+    # Deep midnight-slate to indigo vertical gradient with a subtle teal horizon glow
+    r_base = int(14 + 14 * t)
+    g_base = int(20 + 18 * (1.0 - abs(t - 0.55) * 1.4))
+    b_base = int(38 + 38 * t)
+    g_base = max(16, min(52, g_base))
+    row = bytes((r_base, g_base, b_base)) * w
+    rows.extend(row)
+
+def chunk(tag, data):
+    return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xffffffff)
+
+ihdr = struct.pack("!IIBBBBB", w, h, 8, 2, 0, 0, 0)
+idat = zlib.compress(bytes(rows), 6)
+with open(out + ".tmp", "wb") as f:
+    f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+WPEOF
+    if [ -s "$_wp.tmp" ]; then
+        mv "$_wp.tmp" "$_wp"
+        touch "$_wp_flag"
+    else
+        rm -f "$_wp.tmp"
+    fi
+}
+
 setup_xfce_config() {
-    mkdir -p /root/Desktop /root/Downloads /root/Documents
-    _xc=/root/.config/xfce4/xfconf/xfce-perchannel-xml
-    _xfce_v3_flag=/etc/linxr/.xfce_defaults_v3
-    if [ ! -f "$_xfce_v3_flag" ]; then
-        mkdir -p /etc/linxr
-        rm -f /root/Desktop/Terminal.desktop /root/Desktop/Files.desktop /root/Desktop/SharedFolder.desktop \
-              /root/.config/gtk-3.0/settings.ini \
+    _r=${1:-}
+    mkdir -p "$_r/root/Desktop" "$_r/root/Downloads" "$_r/root/Documents" "$_r/etc/linxr"
+    write_browser_wrapper "$_r"
+    write_wallpaper
+    [ -n "$_r" ] && [ -s /etc/linxr/wallpaper.png ] && cp /etc/linxr/wallpaper.png "$_r/etc/linxr/wallpaper.png" 2>/dev/null || true
+    _xc="$_r/root/.config/xfce4/xfconf/xfce-perchannel-xml"
+    _xfce_v4_flag="$_r/etc/linxr/.xfce_defaults_v4"
+    if [ ! -f "$_xfce_v4_flag" ]; then
+        rm -f "$_r/root/Desktop/Terminal.desktop" "$_r/root/Desktop/Files.desktop" "$_r/root/Desktop/SharedFolder.desktop" \
+              "$_r/root/Desktop/Editor.desktop" "$_r/root/Desktop/Calculator.desktop" \
+              "$_r/root/Desktop/Browser.desktop" "$_r/root/Desktop/Images.desktop" "$_r/root/Desktop/AppFinder.desktop" \
+              "$_r/root/.config/gtk-3.0/settings.ini" "$_r/root/.config/gtk-3.0/gtk.css" \
+              "$_r/root/.config/xfce4/panel/whiskermenu-1.rc" \
               "$_xc/xfce4-desktop.xml" "$_xc/xfce4-panel.xml" "$_xc/xfwm4.xml" "$_xc/xsettings.xml"
-        touch "$_xfce_v3_flag"
+        touch "$_xfce_v4_flag"
     fi
 
-    write_managed /root/Desktop/Terminal.desktop <<EOF
+    write_managed "$_r/root/Desktop/Browser.desktop" <<EOF
+# $MANAGED_MARK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Web Browser
+Comment=Browse the web
+Exec=/usr/local/bin/linxr-browser
+Icon=web-browser
+Path=/root
+Terminal=false
+StartupNotify=true
+EOF
+
+    write_managed "$_r/root/Desktop/Terminal.desktop" <<EOF
 # $MANAGED_MARK
 [Desktop Entry]
 Version=1.0
@@ -344,7 +453,7 @@ Terminal=false
 StartupNotify=true
 EOF
 
-    write_managed /root/Desktop/Files.desktop <<EOF
+    write_managed "$_r/root/Desktop/Files.desktop" <<EOF
 # $MANAGED_MARK
 [Desktop Entry]
 Version=1.0
@@ -358,7 +467,7 @@ Terminal=false
 StartupNotify=true
 EOF
 
-    write_managed /root/Desktop/SharedFolder.desktop <<EOF
+    write_managed "$_r/root/Desktop/SharedFolder.desktop" <<EOF
 # $MANAGED_MARK
 [Desktop Entry]
 Version=1.0
@@ -372,7 +481,7 @@ Terminal=false
 StartupNotify=true
 EOF
 
-    write_managed /root/Desktop/Editor.desktop <<EOF
+    write_managed "$_r/root/Desktop/Editor.desktop" <<EOF
 # $MANAGED_MARK
 [Desktop Entry]
 Version=1.0
@@ -386,7 +495,35 @@ Terminal=false
 StartupNotify=true
 EOF
 
-    write_managed /root/Desktop/Calculator.desktop <<EOF
+    write_managed "$_r/root/Desktop/Images.desktop" <<EOF
+# $MANAGED_MARK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Image Viewer
+Comment=View photos and screenshots
+Exec=ristretto
+Icon=org.xfce.ristretto
+Path=/root
+Terminal=false
+StartupNotify=true
+EOF
+
+    write_managed "$_r/root/Desktop/AppFinder.desktop" <<EOF
+# $MANAGED_MARK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=All Applications
+Comment=Browse installed desktop apps
+Exec=xfce4-appfinder
+Icon=xfce4-appfinder
+Path=/root
+Terminal=false
+StartupNotify=true
+EOF
+
+    write_managed "$_r/root/Desktop/Calculator.desktop" <<EOF
 # $MANAGED_MARK
 [Desktop Entry]
 Version=1.0
@@ -399,18 +536,51 @@ Path=/root
 Terminal=false
 StartupNotify=true
 EOF
-    chmod +x /root/Desktop/*.desktop 2>/dev/null
+    chmod +x "$_r/root/Desktop"/*.desktop 2>/dev/null
 
-    write_managed /root/.config/gtk-3.0/settings.ini <<EOF
+    _gtk_theme="Adwaita-dark"
+    if [ -d "$_r/usr/share/themes/adw-gtk3-dark" ]; then
+        _gtk_theme="adw-gtk3-dark"
+    elif [ -d "$_r/usr/share/themes/Arc-Dark" ]; then
+        _gtk_theme="Arc-Dark"
+    fi
+
+    write_managed "$_r/root/.config/gtk-3.0/settings.ini" <<EOF
 # $MANAGED_MARK
 [Settings]
-gtk-theme-name = Adwaita-dark
+gtk-theme-name = $_gtk_theme
 gtk-icon-theme-name = Adwaita
 gtk-font-name = DejaVu Sans 10
 gtk-application-prefer-dark-theme = true
 gtk-enable-animations = false
 gtk-cursor-blink = false
 EOF
+
+    write_managed "$_r/root/.config/gtk-3.0/gtk.css" <<EOF
+/* $MANAGED_MARK */
+.xfce4-panel {
+    background-color: #161b28;
+    color: #e2e8f0;
+    border-color: #283044;
+}
+.xfce4-panel button {
+    color: #e2e8f0;
+}
+.xfce4-panel button:hover {
+    background-color: #26314a;
+}
+#whiskermenu-window {
+    background-color: #181e2c;
+    color: #f1f5f9;
+}
+EOF
+
+    _wp_style=0
+    _wp_prop=""
+    if [ -s "$_r/etc/linxr/wallpaper.png" ]; then
+        _wp_style=5
+        _wp_prop='          <property name="last-image" type="string" value="/etc/linxr/wallpaper.png"/>'
+    fi
 
     write_managed "$_xc/xfce4-desktop.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -431,36 +601,57 @@ EOF
         <property name="workspace0" type="empty">
           <property name="color-style" type="int" value="2"/>
           <property name="rgba1" type="array">
-            <value type="double" value="0.10"/>
-            <value type="double" value="0.27"/>
-            <value type="double" value="0.52"/>
+            <value type="double" value="0.06"/>
+            <value type="double" value="0.09"/>
+            <value type="double" value="0.16"/>
             <value type="double" value="1.0"/>
           </property>
           <property name="rgba2" type="array">
-            <value type="double" value="0.06"/>
-            <value type="double" value="0.13"/>
-            <value type="double" value="0.27"/>
+            <value type="double" value="0.11"/>
+            <value type="double" value="0.10"/>
+            <value type="double" value="0.28"/>
             <value type="double" value="1.0"/>
           </property>
-          <property name="image-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="$_wp_style"/>
+$_wp_prop
         </property>
       </property>
       <property name="monitorscreen" type="empty">
         <property name="workspace0" type="empty">
           <property name="color-style" type="int" value="2"/>
           <property name="rgba1" type="array">
-            <value type="double" value="0.10"/>
-            <value type="double" value="0.27"/>
-            <value type="double" value="0.52"/>
+            <value type="double" value="0.06"/>
+            <value type="double" value="0.09"/>
+            <value type="double" value="0.16"/>
             <value type="double" value="1.0"/>
           </property>
           <property name="rgba2" type="array">
-            <value type="double" value="0.06"/>
-            <value type="double" value="0.13"/>
-            <value type="double" value="0.27"/>
+            <value type="double" value="0.11"/>
+            <value type="double" value="0.10"/>
+            <value type="double" value="0.28"/>
             <value type="double" value="1.0"/>
           </property>
-          <property name="image-style" type="int" value="0"/>
+          <property name="image-style" type="int" value="$_wp_style"/>
+$_wp_prop
+        </property>
+      </property>
+      <property name="monitordefault" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="2"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.06"/>
+            <value type="double" value="0.09"/>
+            <value type="double" value="0.16"/>
+            <value type="double" value="1.0"/>
+          </property>
+          <property name="rgba2" type="array">
+            <value type="double" value="0.11"/>
+            <value type="double" value="0.10"/>
+            <value type="double" value="0.28"/>
+            <value type="double" value="1.0"/>
+          </property>
+          <property name="image-style" type="int" value="$_wp_style"/>
+$_wp_prop
         </property>
       </property>
     </property>
@@ -468,16 +659,42 @@ EOF
 </channel>
 EOF
 
-    mkdir -p /root/.config/xfce4/panel/launcher-10 \
-             /root/.config/xfce4/panel/launcher-11 \
-             /root/.config/xfce4/panel/launcher-12 \
-             /root/.config/xfce4/panel/launcher-13 \
-             /root/.config/xfce4/panel/launcher-14
-    [ -f /usr/share/applications/xfce4-appfinder.desktop ] && cp /usr/share/applications/xfce4-appfinder.desktop /root/.config/xfce4/panel/launcher-10/appfinder.desktop 2>/dev/null || true
-    [ -f /usr/share/applications/xfce4-terminal.desktop ] && cp /usr/share/applications/xfce4-terminal.desktop /root/.config/xfce4/panel/launcher-11/terminal.desktop 2>/dev/null || true
-    [ -f /usr/share/applications/thunar.desktop ] && cp /usr/share/applications/thunar.desktop /root/.config/xfce4/panel/launcher-12/thunar.desktop 2>/dev/null || true
-    [ -f /usr/share/applications/org.xfce.mousepad.desktop ] && cp /usr/share/applications/org.xfce.mousepad.desktop /root/.config/xfce4/panel/launcher-13/mousepad.desktop 2>/dev/null || true
-    [ -f /usr/share/applications/galculator.desktop ] && cp /usr/share/applications/galculator.desktop /root/.config/xfce4/panel/launcher-14/galculator.desktop 2>/dev/null || true
+    mkdir -p "$_r/root/.config/xfce4/panel/launcher-10" \
+             "$_r/root/.config/xfce4/panel/launcher-11" \
+             "$_r/root/.config/xfce4/panel/launcher-12" \
+             "$_r/root/.config/xfce4/panel/launcher-13" \
+             "$_r/root/.config/xfce4/panel/launcher-14" \
+             "$_r/root/.config/xfce4/panel/launcher-15" \
+             "$_r/root/.config/xfce4/panel/launcher-16"
+    [ -f "$_r/usr/share/applications/xfce4-appfinder.desktop" ] && cp "$_r/usr/share/applications/xfce4-appfinder.desktop" "$_r/root/.config/xfce4/panel/launcher-10/appfinder.desktop" 2>/dev/null || true
+    [ -f "$_r/usr/share/applications/xfce4-terminal.desktop" ] && cp "$_r/usr/share/applications/xfce4-terminal.desktop" "$_r/root/.config/xfce4/panel/launcher-11/terminal.desktop" 2>/dev/null || true
+    [ -f "$_r/usr/share/applications/linxr-browser.desktop" ] && cp "$_r/usr/share/applications/linxr-browser.desktop" "$_r/root/.config/xfce4/panel/launcher-12/browser.desktop" 2>/dev/null || true
+    [ -f "$_r/usr/share/applications/thunar.desktop" ] && cp "$_r/usr/share/applications/thunar.desktop" "$_r/root/.config/xfce4/panel/launcher-13/thunar.desktop" 2>/dev/null || true
+    [ -f "$_r/usr/share/applications/org.xfce.mousepad.desktop" ] && cp "$_r/usr/share/applications/org.xfce.mousepad.desktop" "$_r/root/.config/xfce4/panel/launcher-14/mousepad.desktop" 2>/dev/null || true
+    [ -f "$_r/usr/share/applications/org.xfce.ristretto.desktop" ] && cp "$_r/usr/share/applications/org.xfce.ristretto.desktop" "$_r/root/.config/xfce4/panel/launcher-15/ristretto.desktop" 2>/dev/null || true
+    [ -f "$_r/usr/share/applications/galculator.desktop" ] && cp "$_r/usr/share/applications/galculator.desktop" "$_r/root/.config/xfce4/panel/launcher-16/galculator.desktop" 2>/dev/null || true
+
+    _menu_plugin="applicationsmenu"
+    if [ -f "$_r/usr/lib/xfce4/panel/plugins/libwhiskermenu.so" ] || \
+       [ -f "$_r/usr/lib/aarch64-linux-gnu/xfce4/panel/plugins/libwhiskermenu.so" ]; then
+        _menu_plugin="whiskermenu"
+        write_managed "$_r/root/.config/xfce4/panel/whiskermenu-1.rc" <<EOF
+# $MANAGED_MARK
+favorites=linxr-browser.desktop,xfce4-terminal.desktop,thunar.desktop,org.xfce.mousepad.desktop,org.xfce.ristretto.desktop,xarchiver.desktop,xfce4-taskmanager.desktop,galculator.desktop
+recent=
+button-title=Apps
+button-icon=org.xfce.panel
+show-button-title=true
+show-button-icon=true
+launcher-show-name=true
+launcher-show-description=true
+launcher-show-tooltip=true
+menu-width=430
+menu-height=480
+view-mode=1
+sort-categories=true
+EOF
+    fi
 
     write_managed "$_xc/xfce4-panel.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -505,19 +722,21 @@ EOF
       <property name="length" type="uint" value="1"/>
       <property name="position-locked" type="bool" value="true"/>
       <property name="autohide-behavior" type="uint" value="0"/>
-      <property name="size" type="uint" value="44"/>
+      <property name="size" type="uint" value="46"/>
       <property name="plugin-ids" type="array">
         <value type="int" value="10"/>
         <value type="int" value="11"/>
         <value type="int" value="12"/>
         <value type="int" value="13"/>
         <value type="int" value="14"/>
+        <value type="int" value="15"/>
+        <value type="int" value="16"/>
       </property>
       <property name="mode" type="uint" value="0"/>
     </property>
   </property>
   <property name="plugins" type="empty">
-    <property name="plugin-1" type="string" value="applicationsmenu"/>
+    <property name="plugin-1" type="string" value="$_menu_plugin"/>
     <property name="plugin-2" type="string" value="tasklist">
       <property name="flat-buttons" type="bool" value="true"/>
       <property name="grouping" type="uint" value="1"/>
@@ -539,15 +758,25 @@ EOF
     </property>
     <property name="plugin-12" type="string" value="launcher">
       <property name="items" type="array">
-        <value type="string" value="thunar.desktop"/>
+        <value type="string" value="browser.desktop"/>
       </property>
     </property>
     <property name="plugin-13" type="string" value="launcher">
       <property name="items" type="array">
-        <value type="string" value="mousepad.desktop"/>
+        <value type="string" value="thunar.desktop"/>
       </property>
     </property>
     <property name="plugin-14" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="mousepad.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-15" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="ristretto.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-16" type="string" value="launcher">
       <property name="items" type="array">
         <value type="string" value="galculator.desktop"/>
       </property>
@@ -576,7 +805,7 @@ EOF
 <!-- $MANAGED_MARK -->
 <channel name="xsettings" version="1.0">
   <property name="Net" type="empty">
-    <property name="ThemeName" type="string" value="Adwaita-dark"/>
+    <property name="ThemeName" type="string" value="$_gtk_theme"/>
     <property name="IconThemeName" type="string" value="Adwaita"/>
     <property name="DoubleClickTime" type="int" value="400"/>
     <property name="DoubleClickDistance" type="int" value="5"/>
@@ -1250,29 +1479,93 @@ start_dbus() {
     done
 }
 
+bind_once() {
+    _src=$1
+    _dst=$2
+    [ -e "$_src" ] || return 0
+    mkdir -p "$_dst"
+    grep -q " $_dst " /proc/mounts 2>/dev/null || mount --bind "$_src" "$_dst"
+}
+
+mount_debian() {
+    [ -d "$DEBIAN_ROOT" ] || return 1
+    mkdir -p "$DEBIAN_ROOT/proc" "$DEBIAN_ROOT/sys" "$DEBIAN_ROOT/dev" "$DEBIAN_ROOT/dev/pts" \
+             "$DEBIAN_ROOT/dev/shm" "$DEBIAN_ROOT/tmp/.X11-unix" "$DEBIAN_ROOT/mnt/sdcard" \
+             "$DEBIAN_ROOT/run/linxr-desktop" "$DEBIAN_ROOT/var/run" "$DEBIAN_ROOT/etc/profile.d"
+    grep -q " $DEBIAN_ROOT/proc " /proc/mounts 2>/dev/null || mount -t proc proc "$DEBIAN_ROOT/proc"
+    bind_once /sys "$DEBIAN_ROOT/sys"
+    bind_once /dev "$DEBIAN_ROOT/dev"
+    bind_once /dev/pts "$DEBIAN_ROOT/dev/pts"
+    bind_once /tmp/.X11-unix "$DEBIAN_ROOT/tmp/.X11-unix"
+    bind_once "$STATE_DIR" "$DEBIAN_ROOT/run/linxr-desktop"
+    [ -d /mnt/sdcard ] && bind_once /mnt/sdcard "$DEBIAN_ROOT/mnt/sdcard" || true
+    if [ -S /var/run/docker.sock ]; then
+        : >"$DEBIAN_ROOT/var/run/docker.sock" 2>/dev/null || true
+        grep -q " $DEBIAN_ROOT/var/run/docker.sock " /proc/mounts 2>/dev/null || \
+            mount --bind /var/run/docker.sock "$DEBIAN_ROOT/var/run/docker.sock" 2>/dev/null || true
+    fi
+    cp /etc/resolv.conf "$DEBIAN_ROOT/etc/resolv.conf" 2>/dev/null || true
+    cat >"$DEBIAN_ROOT/etc/profile.d/linxr.sh" <<EOF
+export DISPLAY="$DISPLAY_NUM"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$STATE_DIR/dbus.sock"
+export DOCKER_HOST="unix:///var/run/docker.sock"
+EOF
+}
+
+umount_debian() {
+    [ -d "$DEBIAN_ROOT" ] || return 0
+    for _mp in $(awk -v root="$DEBIAN_ROOT/" 'index($2, root) == 1 { print $2 }' /proc/mounts 2>/dev/null | sort -r); do
+        umount -l "$_mp" 2>/dev/null || true
+    done
+}
+
+spawn_guest_gtk() {
+    if [ "$WM" = "debian" ]; then
+        _name=$1
+        shift
+        (
+            exec env -i \
+                PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                HOME=/root \
+                DISPLAY="$DISPLAY_NUM" \
+                DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$STATE_DIR/dbus.sock}" \
+                XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
+                NO_AT_BRIDGE=1 \
+                GTK_A11Y=none \
+                QT_ACCESSIBILITY=0 \
+                DOCKER_HOST="unix:///var/run/docker.sock" \
+                chroot "$DEBIAN_ROOT" "$@"
+        ) </dev/null >>"$LOG_DIR/$_name.log" 2>&1 &
+        echo $! >"$STATE_DIR/$_name.pid"
+        log "started debian $_name (pid $!): $*"
+    else
+        spawn_gtk "$@"
+    fi
+}
+
 start_xfsettingsd() {
-    spawn_gtk xfsettingsd xfsettingsd --disable-wm-check
+    spawn_guest_gtk xfsettingsd xfsettingsd --disable-wm-check
 }
 
 start_wm() {
     echo "starting window manager ($WM)" >"$STATE_DIR/stage"
-    if [ "$WM" = "xfce4" ]; then
-        spawn_gtk wm xfwm4 --compositor=off
+    if [ "$WM" = "xfce4" ] || [ "$WM" = "debian" ]; then
+        spawn_guest_gtk wm xfwm4 --compositor=off
     else
         spawn_gtk wm openbox
     fi
 }
 
 start_panel() {
-    if [ "$WM" = "xfce4" ]; then
-        spawn_gtk panel xfce4-panel --disable-wm-check
+    if [ "$WM" = "xfce4" ] || [ "$WM" = "debian" ]; then
+        spawn_guest_gtk panel xfce4-panel --disable-wm-check
     elif have tint2; then
         spawn_gtk panel tint2
     fi
 }
 
 start_xfdesktop() {
-    spawn_gtk xfdesktop xfdesktop --disable-wm-check
+    spawn_guest_gtk xfdesktop xfdesktop --disable-wm-check
 }
 
 start_x11vnc() {
@@ -1308,7 +1601,7 @@ start_websockify() {
 # Components the supervisor restarts when they exit (Xvfb is not in the list:
 # if the display dies, everything on it is gone, so the session ends).
 supervised_components() {
-    if [ "$WM" = "xfce4" ]; then
+    if [ "$WM" = "xfce4" ] || [ "$WM" = "debian" ]; then
         echo "dbus xfsettingsd wm panel xfdesktop x11vnc websockify"
     else
         echo "dbus wm panel x11vnc websockify"
@@ -1392,7 +1685,18 @@ except Exception:
     start_x11vnc || return 1
     start_websockify || return 1
     start_dbus
-    if [ "$WM" = "xfce4" ]; then
+    if [ "$WM" = "debian" ]; then
+        mount_debian || { fail_component wm "Failed to mount Debian rootfs at $DEBIAN_ROOT"; return 1; }
+        setup_xfce_config "$DEBIAN_ROOT"
+        start_wm
+        wait_alive wm 2 || return 1
+        wait_proc_settle wm 90 || return 1
+        start_panel
+        wait_proc_settle panel 120 || return 1
+        start_xfdesktop
+        wait_proc_settle xfdesktop 90 || return 1
+        start_xfsettingsd
+    elif [ "$WM" = "xfce4" ]; then
         setup_xfce_config
         start_wm
         wait_alive wm 2 || return 1
@@ -1433,6 +1737,7 @@ teardown() {
         [ -n "$_p" ] && wait "$_p" 2>/dev/null
         rm -f "$STATE_DIR/$_c.pid" "$STATE_DIR/$_c.restarts"
     done
+    umount_debian
     comp_alive xvfb || rm -f "$X_LOCK" "$X_SOCKET"
     rm -f "$STATE_DIR/dbus.sock" "$STATE_DIR/dbus.env"
 }
@@ -1470,8 +1775,11 @@ cmd_supervise() {
     RES=$(get_res)
     WM=$(get_wm)
     export HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0
-    mkdir -p "$STATE_DIR/no-glycin"
+    mkdir -p "$STATE_DIR/no-glycin" "$STATE_DIR/xdg"
+    chmod 700 "$STATE_DIR/xdg" 2>/dev/null || true
     export GLYCIN_DATA_DIR="$STATE_DIR/no-glycin"
+    export XDG_RUNTIME_DIR="$STATE_DIR/xdg"
+    export XDG_DATA_DIRS="/usr/local/share:/usr/share"
     cd /root 2>/dev/null || cd /
 
     set_phase starting
@@ -1574,8 +1882,8 @@ status_json() {
 
     printf '{"installed": %s, "running": %s, "state": "%s", "supervised": %s, ' \
         "$(json_bool is_installed "$_wm")" "$_running" "$_phase" "$_supervised"
-    printf '"openbox_installed": %s, "xfce_installed": %s, ' \
-        "$(json_bool is_installed openbox)" "$(json_bool is_installed xfce4)"
+    printf '"openbox_installed": %s, "xfce_installed": %s, "debian_installed": %s, ' \
+        "$(json_bool is_installed openbox)" "$(json_bool is_installed xfce4)" "$(json_bool is_installed debian)"
     printf '"xvfb": %s, "window_manager": %s, "x11vnc": %s, "websockify": %s, "vnc_listening": %s, "web_listening": %s, ' \
         "$_xvfb" "$_wmup" "$_vnc" "$_ws" "$_vncl" "$_webl"
     printf '"display": "%s", "resolution": "%s", "wm": "%s", "web_port": %s, "vnc_port": %s, ' \
@@ -1649,7 +1957,7 @@ cmd_start() {
     _res=${2:-$(get_res)}
     _wm_arg=${3:-$(get_wm)}
     valid_res "$_res" || die 2 "Invalid resolution '$_res'. Use WIDTHxHEIGHT, for example 1280x720"
-    _wm=$(normalize_wm "$_wm_arg") || die 2 "Unknown desktop environment '$_wm_arg'. Use openbox or xfce4"
+    _wm=$(normalize_wm "$_wm_arg") || die 2 "Unknown desktop environment '$_wm_arg'. Use openbox, xfce4, or debian"
     install_running && die 75 "Desktop packages are still being installed. Start the desktop when the install finishes"
     is_installed "$_wm" || die 3 "The $_wm desktop is not installed. Install it first (linxr-desktop install $_wm)"
     take_lock || die 75 "Another desktop start is already in progress"
@@ -1757,7 +2065,7 @@ ensure_apk_repos() {
 }
 
 cmd_install() {
-    _mode=$(normalize_wm "${1:-openbox}") || die 2 "Unknown desktop environment '${1:-}'. Use openbox or xfce4"
+    _mode=$(normalize_wm "${1:-openbox}") || die 2 "Unknown desktop environment '${1:-}'. Use openbox, xfce4, or debian"
     if install_running; then
         die 75 "An install is already running (pid $(read_pid install)). Progress: $LOG_DIR/install.log"
     fi
@@ -1772,9 +2080,12 @@ cmd_install() {
         _tailpid=$!
     fi
 
-    if [ "$_mode" = "xfce4" ]; then
+    if [ "$_mode" = "debian" ]; then
+        _pkgs="$COMMON_PKGS $DEBIAN_HOST_PKGS"
+        _need_mb=1400
+    elif [ "$_mode" = "xfce4" ]; then
         _pkgs="$COMMON_PKGS $XFCE_PKGS"
-        _need_mb=700
+        _need_mb=950
     else
         _pkgs="$COMMON_PKGS $OPENBOX_PKGS"
         _need_mb=250
@@ -1808,13 +2119,40 @@ cmd_install() {
         install_failed "apk add failed (exit $_rc): $_why"
     fi
 
+    if [ "$_mode" = "debian" ]; then
+        mkdir -p "$DEBIAN_ROOT"
+        if [ ! -x "$DEBIAN_ROOT/usr/bin/apt-get" ]; then
+            ilog "Bootstrapping Debian 12 (bookworm arm64) glibc rootfs..."
+            debootstrap --arch=arm64 --variant=minbase bookworm "$DEBIAN_ROOT" http://deb.debian.org/debian >>"$LOG_DIR/install.log" 2>&1 ||
+                install_failed "debootstrap failed. See desktop install log for details."
+        fi
+        cat >"$DEBIAN_ROOT/etc/apt/sources.list" <<'DEBSRC'
+deb http://deb.debian.org/debian bookworm main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian bookworm-updates main contrib non-free non-free-firmware
+DEBSRC
+        mount_debian || install_failed "Failed to mount Debian chroot filesystems"
+        ilog "Installing Debian XFCE4 + Whisker Menu + Epiphany Web Browser..."
+        # shellcheck disable=SC2086
+        chroot "$DEBIAN_ROOT" env DEBIAN_FRONTEND=noninteractive PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            sh -c "apt-get update && apt-get install -y --no-install-recommends $DEBIAN_APT_PKGS && apt-get clean" >>"$LOG_DIR/install.log" 2>&1
+        _drc=$?
+        umount_debian
+        [ "$_drc" -eq 0 ] || install_failed "Debian apt-get install failed (exit $_drc). See desktop install log."
+    fi
+
     if ! is_installed "$_mode"; then
         install_failed "Packages were installed but the $_mode desktop is still incomplete (missing Xvfb, x11vnc, websockify, noVNC or the window manager)"
     fi
 
     patch_websockify
     write_pixbuf_preload
-    if [ "$_mode" = "xfce4" ]; then setup_xfce_config; else setup_openbox_config; fi
+    if [ "$_mode" = "debian" ]; then
+        setup_xfce_config "$DEBIAN_ROOT"
+    elif [ "$_mode" = "xfce4" ]; then
+        setup_xfce_config
+    else
+        setup_openbox_config
+    fi
 
     ilog "Installation finished."
     echo ok >"$STATE_DIR/install.state"
@@ -1828,10 +2166,27 @@ launch_detached() {
     if IFS= read -r _entry 2>/dev/null <"$STATE_DIR/dbus.env"; then
         case "$_entry" in DBUS_SESSION_BUS_ADDRESS=*) _dbus=${_entry#*=} ;; esac
     fi
+    _cur_wm=$(get_wm)
     (
         exec </dev/null >>"$LOG_DIR/apps.log" 2>&1
+        mkdir -p "$STATE_DIR/xdg"
+        chmod 700 "$STATE_DIR/xdg" 2>/dev/null || true
+        if [ "$_cur_wm" = "debian" ] && [ -d "$DEBIAN_ROOT" ]; then
+            mount_debian 2>/dev/null || true
+            exec env -i \
+                PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                HOME=/root \
+                DISPLAY="$DISPLAY_NUM" \
+                DBUS_SESSION_BUS_ADDRESS="${_dbus:-unix:path=$STATE_DIR/dbus.sock}" \
+                XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
+                NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
+                DOCKER_HOST="unix:///var/run/docker.sock" \
+                chroot "$DEBIAN_ROOT" "$@"
+        fi
         cd /root 2>/dev/null || cd /
-        export DISPLAY="$DISPLAY_NUM" HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GLYCIN_DATA_DIR="$STATE_DIR/no-glycin"
+        export DISPLAY="$DISPLAY_NUM" HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
+               GLYCIN_DATA_DIR="$STATE_DIR/no-glycin" XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
+               XDG_DATA_DIRS="/usr/local/share:/usr/share"
         [ -r "$PRELOAD_SO" ] && export LD_PRELOAD="$PRELOAD_SO${LD_PRELOAD:+:$LD_PRELOAD}"
         [ -n "$_dbus" ] && export DBUS_SESSION_BUS_ADDRESS="$_dbus"
         if have setsid; then
@@ -1839,39 +2194,75 @@ launch_detached() {
         fi
         exec "$@"
     ) &
-    log "launched app: $*"
+    log "launched app ($_cur_wm): $*"
+}
+
+have_in_wm() {
+    if [ "$(get_wm)" = "debian" ]; then
+        [ -x "$DEBIAN_ROOT/usr/bin/$1" ] || [ -x "$DEBIAN_ROOT/usr/local/bin/$1" ] || [ -x "$DEBIAN_ROOT/bin/$1" ]
+    else
+        have "$1"
+    fi
 }
 
 # Apps come from this allow-list only; nothing from the request is executed.
 cmd_app() {
     _id=${1:-}
     case "$_id" in
-        terminal|files|editor|calculator|calc) ;;
-        *) die 2 "Unknown app '$_id'. Allowed: terminal, files, editor, calculator" ;;
+        terminal|browser|files|editor|calculator|calc|images|archiver|monitor|appfinder) ;;
+        *) die 2 "Unknown app '$_id'. Allowed: terminal, browser, files, editor, calculator, images, archiver, monitor, appfinder" ;;
     esac
     comp_alive xvfb && [ -S "$X_SOCKET" ] || die 4 "The desktop is not running. Start it first"
     case "$_id" in
         terminal)
-            if have xfce4-terminal; then launch_detached xfce4-terminal --working-directory=/root
-            elif have xterm; then launch_detached xterm -geometry 90x28 -title "Linxr Terminal"
+            if have_in_wm xfce4-terminal; then launch_detached xfce4-terminal --working-directory=/root
+            elif have_in_wm xterm; then launch_detached xterm -geometry 90x28 -title "Linxr Terminal"
             else die 3 "No terminal app is installed. Reinstall the desktop packages"
             fi
             ;;
+        browser)
+            [ "$(get_wm)" = "debian" ] && write_browser_wrapper "$DEBIAN_ROOT" || write_browser_wrapper
+            if have_in_wm chromium || have_in_wm chromium-browser || have_in_wm firefox || have_in_wm firefox-esr || have_in_wm epiphany || have_in_wm epiphany-browser || have_in_wm netsurf; then
+                launch_detached /usr/local/bin/linxr-browser
+            else die 3 "No web browser is installed. Reinstall the desktop packages"
+            fi
+            ;;
         files)
-            if have thunar; then launch_detached thunar /root
-            elif have pcmanfm; then launch_detached pcmanfm /root
+            if have_in_wm thunar; then launch_detached thunar /root
+            elif have_in_wm pcmanfm; then launch_detached pcmanfm /root
             else die 3 "No file manager is installed. Reinstall the desktop packages"
             fi
             ;;
         editor)
-            if have mousepad; then launch_detached mousepad
+            if have_in_wm mousepad; then launch_detached mousepad
             else die 3 "No text editor is installed. Reinstall the desktop packages"
             fi
             ;;
         calculator|calc)
-            if have galculator; then launch_detached galculator
-            elif have xcalc; then launch_detached xcalc
+            if have_in_wm galculator; then launch_detached galculator
+            elif have_in_wm xcalc; then launch_detached xcalc
             else die 3 "No calculator is installed. Reinstall the desktop packages to add galculator"
+            fi
+            ;;
+        images)
+            if have_in_wm ristretto; then launch_detached ristretto
+            else die 3 "Image viewer (ristretto) is not installed"
+            fi
+            ;;
+        archiver)
+            if have_in_wm xarchiver; then launch_detached xarchiver
+            else die 3 "Archive manager (xarchiver) is not installed"
+            fi
+            ;;
+        monitor)
+            if have_in_wm xfce4-taskmanager; then launch_detached xfce4-taskmanager
+            elif have_in_wm xfce4-terminal && have_in_wm htop; then launch_detached xfce4-terminal -e htop
+            else die 3 "System monitor is not installed"
+            fi
+            ;;
+        appfinder)
+            if have_in_wm xfce4-appfinder; then launch_detached xfce4-appfinder
+            else die 3 "App Finder is not installed"
             fi
             ;;
     esac
@@ -1900,7 +2291,7 @@ case "${1:-}" in
     log) cmd_log "${2:-}" "${3:-}" ;;
     _supervise) cmd_supervise ;;
     *)
-        echo "Usage: linxr-desktop {status|start [WxH] [openbox|xfce4]|stop|restart|install [openbox|xfce4]|app <terminal|files|editor|calculator>|log [name] [lines]}" >&2
+        echo "Usage: linxr-desktop {status|start [WxH] [openbox|xfce4|debian]|stop|restart|install [openbox|xfce4|debian]|app <terminal|browser|files|editor|calculator>|log [name] [lines]}" >&2
         exit 2
         ;;
 esac

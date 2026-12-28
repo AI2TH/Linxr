@@ -271,8 +271,18 @@ DESKTOP_WEB_URL = (
     "http://127.0.0.1:6080/vnc.html?autoconnect=true&resize=scale&reconnect=true"
     "&reconnect_delay=2000&show_dot=true&path=websockify"
 )
-DESKTOP_WMS = {"openbox": "openbox", "lightweight": "openbox", "xfce4": "xfce4", "xfce": "xfce4", "full": "xfce4"}
-DESKTOP_APPS = ("terminal", "files", "editor", "calculator", "calc")
+DESKTOP_WMS = {
+    "openbox": "openbox",
+    "lightweight": "openbox",
+    "xfce4": "xfce4",
+    "xfce": "xfce4",
+    "full": "xfce4",
+    "debian": "debian",
+    "ubuntu": "debian",
+    "glibc": "debian",
+}
+DEBIAN_ROOT = "/var/lib/linxr/debian"
+DESKTOP_APPS = ("terminal", "browser", "files", "editor", "calculator", "calc", "images", "archiver", "monitor", "appfinder")
 DESKTOP_LOGS = ("desktop", "install", "xvfb", "wm", "panel", "xfdesktop", "xfsettingsd", "dbus", "x11vnc", "websockify", "apps")
 # linxr-desktop gives up after 540 s; this guards against a hung script.
 DESKTOP_START_TIMEOUT = 600
@@ -331,6 +341,11 @@ def _desktop_installed(wm: str) -> bool:
         return False
     if wm == "xfce4":
         return _has_bin("xfwm4") and _has_bin("xfce4-panel")
+    if wm == "debian":
+        return (
+            os.path.isfile(os.path.join(DEBIAN_ROOT, "usr/bin/xfwm4"))
+            and os.path.isfile(os.path.join(DEBIAN_ROOT, "usr/bin/xfce4-panel"))
+        )
     return _has_bin("openbox")
 
 
@@ -413,6 +428,7 @@ def _get_desktop_status() -> dict:
         "supervised": supervised,
         "openbox_installed": _desktop_installed("openbox"),
         "xfce_installed": _desktop_installed("xfce4"),
+        "debian_installed": _desktop_installed("debian"),
         "xvfb": xvfb,
         "window_manager": wm_up,
         "x11vnc": vnc,
@@ -1026,7 +1042,7 @@ class VmApiHandler(BaseHTTPRequestHandler):
             # install_state / install_progress / install_error.
             mode = DESKTOP_WMS.get(data.get("mode", "openbox"))
             if mode is None:
-                self._send_error(400, "Unknown desktop environment: use openbox or xfce4")
+                self._send_error(400, "Unknown desktop environment: use openbox, xfce4, or debian")
                 return
             if _desktop_install_info()["install_state"] == "running":
                 self._send_json(202, _get_desktop_status())
@@ -1054,7 +1070,7 @@ class VmApiHandler(BaseHTTPRequestHandler):
         if path == "/desktop/app":
             app = data.get("app", "terminal")
             if app not in DESKTOP_APPS:
-                self._send_error(400, "Unknown app: use terminal, files, editor or calculator")
+                self._send_error(400, "Unknown app: use terminal, browser, files, editor, calculator, images, archiver, monitor, or appfinder")
                 return
             try:
                 rc, result, err = _run_desktop_cmd(["app", app], 35)

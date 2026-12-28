@@ -436,6 +436,85 @@ class VmPlatform {
       rethrow;
     }
   }
+
+  static Future<VmBackendStatus> getBackendStatus() async {
+    try {
+      final Map<Object?, Object?>? raw =
+          await _channel.invokeMethod('getBackendStatus');
+      if (raw == null) return VmBackendStatus.fallback;
+      return VmBackendStatus.fromMap(raw.map((k, v) => MapEntry(k.toString(), v)));
+    } on PlatformException {
+      return VmBackendStatus.fallback;
+    }
+  }
+}
+
+class VmBackendCapability {
+  final String id;
+  final String title;
+  final bool supported;
+  final bool ready;
+  final String summary;
+
+  const VmBackendCapability({
+    required this.id,
+    required this.title,
+    required this.supported,
+    required this.ready,
+    required this.summary,
+  });
+
+  factory VmBackendCapability.fromMap(Map<Object?, Object?> raw) {
+    return VmBackendCapability(
+      id: raw['id']?.toString() ?? 'qemu',
+      title: raw['title']?.toString() ?? 'QEMU TCG',
+      supported: raw['supported'] == true,
+      ready: raw['ready'] == true,
+      summary: raw['summary']?.toString() ?? '',
+    );
+  }
+}
+
+class VmBackendStatus {
+  final String requested;
+  final String effective;
+  final String effectiveTitle;
+  final List<VmBackendCapability> backends;
+
+  const VmBackendStatus({
+    required this.requested,
+    required this.effective,
+    required this.effectiveTitle,
+    required this.backends,
+  });
+
+  static const fallback = VmBackendStatus(
+    requested: 'auto',
+    effective: 'qemu',
+    effectiveTitle: 'QEMU TCG (Universal)',
+    backends: [
+      VmBackendCapability(
+        id: 'qemu',
+        title: 'QEMU TCG (Universal)',
+        supported: true,
+        ready: true,
+        summary: 'Works on all Android 8+ arm64 devices.',
+      ),
+    ],
+  );
+
+  factory VmBackendStatus.fromMap(Map<String, dynamic> map) {
+    final rawList = map['backends'] as List<dynamic>? ?? const [];
+    return VmBackendStatus(
+      requested: map['requested']?.toString() ?? 'auto',
+      effective: map['effective']?.toString() ?? 'qemu',
+      effectiveTitle: map['effectiveTitle']?.toString() ?? 'QEMU TCG (Universal)',
+      backends: rawList
+          .whereType<Map<Object?, Object?>>()
+          .map(VmBackendCapability.fromMap)
+          .toList(),
+    );
+  }
 }
 
 class DeviceInfo {

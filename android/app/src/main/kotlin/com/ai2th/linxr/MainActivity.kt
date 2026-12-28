@@ -491,6 +491,20 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "getBackendStatus" -> executor.execute {
+                        val status = try {
+                            vmManager.getBackendStatus()
+                        } catch (e: Exception) {
+                            mapOf(
+                                "requested" to "auto",
+                                "effective" to "qemu",
+                                "effectiveTitle" to "QEMU TCG (Universal)",
+                                "backends" to emptyList<Map<String, Any>>(),
+                            )
+                        }
+                        if (!isFinishing && !isDestroyed) runOnUiThread { result.success(status) }
+                    }
+
                     "getVmRelease" -> executor.execute {
                         try {
                             val info = vmManager.getSystemRelease()

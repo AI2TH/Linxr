@@ -64,13 +64,19 @@ class DesktopService {
     DesktopWindowManager(
       label: 'Full Desktop (XFCE4)',
       value: 'xfce4',
-      description: 'Traditional Linux desktop with panels, app finder, and file manager.',
+      description: 'Complete dark Linux desktop with Whisker Menu, Web Browser, files, and utilities.',
       icon: '🖥️',
+    ),
+    DesktopWindowManager(
+      label: 'Debian 12 (glibc XFCE4)',
+      value: 'debian',
+      description: 'Full Debian arm64 desktop with apt/.deb support, Firefox/Epiphany, and Docker access.',
+      icon: '🌀',
     ),
   ];
 
   /// App ids accepted by the guest's allow-list (`linxr-desktop app <id>`).
-  static const List<String> appIds = ['terminal', 'files', 'editor', 'calculator'];
+  static const List<String> appIds = ['browser', 'terminal', 'files', 'editor', 'calculator'];
 
   static const int defaultWebPort = 6080;
   static const String vncAddress = '127.0.0.1:5900';

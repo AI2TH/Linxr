@@ -28,12 +28,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   static const _kDisk      = 'disk_gb';
   static const _kSdcardPath = 'sdcard_path';
   static const _kApkMirror  = 'apk_mirror';
+  static const _kVmBackend  = 'vm_backend';
 
   // Default shared folder when the user has never picked one.
   // Matches the value VmManager.kt falls back to when no pref is set.
   static const _defaultSdcardPath = '/storage/emulated/0/LinxrShare';
 
   DeviceInfo? _device;
+  VmBackendStatus? _backendStatus;
+  String _vmBackend = 'auto';
   int? _vcpu;   // null = auto
   int? _ramMb;  // null = auto
   int? _diskGb; // null = auto
@@ -101,15 +104,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final results = await Future.wait([
         VmPlatform.getDeviceInfo(),
+        VmPlatform.getBackendStatus(),
         SharedPreferences.getInstance(),
         PackageInfo.fromPlatform(),
       ]);
       if (!mounted) return;
-      final device = results[0] as DeviceInfo;
-      final prefs  = results[1] as SharedPreferences;
-      final pkg    = results[2] as PackageInfo;
+      final device  = results[0] as DeviceInfo;
+      final backend = results[1] as VmBackendStatus;
+      final prefs   = results[2] as SharedPreferences;
+      final pkg     = results[3] as PackageInfo;
       setState(() {
         _device = device;
+        _backendStatus = backend;
+        _vmBackend = prefs.getString(_kVmBackend) ?? 'auto';
         _version = pkg.version;
         int? getIntSafe(String key) {
           final val = prefs.get(key);
@@ -208,6 +215,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
       );
     }
+  }
+
+  Future<void> _saveVmBackend(String mode) async {
+    if (mode == _vmBackend) return;
+    final prefs = await SharedPreferences.getInstance();
+    if (mode == 'auto') {
+      await prefs.remove(_kVmBackend);
+    } else {
+      await prefs.setString(_kVmBackend, mode);
+    }
+    final updated = await VmPlatform.getBackendStatus();
+    if (!mounted) return;
+    setState(() {
+      _vmBackend = mode;
+      _backendStatus = updated;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('VM engine set to $mode (effective: ${updated.effectiveTitle}) on next VM start'),
+        duration: const Duration(seconds: 4),
+      ),
+    );
   }
 
   // ── Shared folder persistence ──────────────────────────────────────────────
@@ -494,6 +523,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onTap: () => _showLanguagePicker(context, localeCtrl),
                   ),
                 ),
+                const SizedBox(height: 24),
+                const _SectionHeader('Virtualization Engine'),
+                const SizedBox(height: 8),
+                Card(
+                  color: AppColors.surface,
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.speed, color: AppColors.primary, size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Effective: ${_backendStatus?.effectiveTitle ?? 'QEMU TCG (Universal)'}',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final (id, label) in const [
+                              ('auto', 'Auto'),
+                              ('qemu', 'QEMU TCG'),
+                              ('avf', 'AVF / pKVM'),
+                              ('uml', 'ARM64 UML (Exp)'),
+                            ])
+                              ChoiceChip(
+                                label: Text(label),
+                                selected: _vmBackend == id,
+                                onSelected: (_) => _saveVmBackend(id),
+                              ),
+                          ],
+                        ),
+                        if ((_backendStatus?.backends ?? const []).isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          for (final cap in _backendStatus!.backends)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(
+                                    cap.ready
+                                        ? Icons.check_circle
+                                        : (cap.supported ? Icons.info_outline : Icons.block),
+                                    size: 14,
+                                    color: cap.ready
+                                        ? AppColors.secondary
+                                        : (cap.supported ? AppColors.warning : Colors.white38),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      '${cap.title}: ${cap.summary}',
+                                      style: const TextStyle(color: Colors.white54, fontSize: 11),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+
                 const SizedBox(height: 24),
                 _SectionHeader(s.vmResources),
                 const SizedBox(height: 8),

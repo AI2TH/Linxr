@@ -75,7 +75,7 @@ class VmManager(private val context: Context) {
         get() = context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
 
     // Bump when base.qcow2.gz changes (forces re-extraction on next launch)
-    private val ASSETS_VERSION = "v51"
+    private val ASSETS_VERSION = "v52"
 
     var overrideVcpu: Int? = null
     var overrideRamMb: Int? = null
@@ -196,6 +196,8 @@ class VmManager(private val context: Context) {
     fun installDesktop(mode: String): Map<String, Any> = apiClient.installDesktop(mode)
     fun launchDesktopApp(app: String): Map<String, Any> = apiClient.launchDesktopApp(app)
     fun getDesktopLog(name: String, lines: Int): String = apiClient.getDesktopLog(name, lines)
+    fun getBackendStatus(): Map<String, Any> =
+        BackendRegistry.inspectAll(context, getFlutterString("flutter.vm_backend", "auto"))
 
     // ── Network / port forwarding ───────────────────────────────────────────
 
@@ -308,6 +310,9 @@ class VmManager(private val context: Context) {
         wakelock?.acquire(8 * 60 * 60 * 1000L) // 8-hour safety timeout
 
         try {
+            val requestedBackend = BackendMode.fromId(getFlutterString("flutter.vm_backend", "auto"))
+            val effectiveBackend = BackendRegistry.resolveEffective(requestedBackend, context)
+            Log.d(TAG, "Starting VM with backend=${effectiveBackend.id} (requested=${requestedBackend.id})")
             launchQemu()
         } catch (e: Throwable) {
             // Do not keep the CPU awake (up to 8 h) for a VM that never started.

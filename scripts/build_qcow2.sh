@@ -33,10 +33,16 @@ echo "Packages : dropbear + sudo + bash"
 echo "Output   : ${OUTPUT_DIR}/base.qcow2.gz"
 echo ""
 
-ALPINE_TAG="alpine:${ALPINE_VERSION:-3.20}"
+ALPINE_TAG="alpine:${ALPINE_VERSION:-3.25}"
 echo "Base Image: ${ALPINE_TAG}"
 
-"${CONTAINER_CMD}" run --rm \
+EXTRA_FLAGS=""
+if [ "${CONTAINER_CMD}" = "podman" ]; then
+    EXTRA_FLAGS="--cgroups=disabled"
+fi
+
+# shellcheck disable=SC2086
+"${CONTAINER_CMD}" run --rm $EXTRA_FLAGS \
     --platform linux/arm64 \
     -v "${OUTPUT_DIR}:/out" \
     -v "${SCRIPT_DIR}/_build_rootfs.sh:/build.sh:ro" \

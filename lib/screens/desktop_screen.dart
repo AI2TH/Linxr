@@ -157,10 +157,11 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     if (!_vmReady()) return;
     final vm = context.read<VmState>();
     final status = vm.desktopStatus;
-    final isXfce = _selectedWm == 'xfce4';
-    final isInstalled = isXfce
-        ? (status['xfce_installed'] == true)
-        : (status['openbox_installed'] == true);
+    final isInstalled = switch (_selectedWm) {
+      'xfce4' => status['xfce_installed'] == true,
+      'debian' => status['debian_installed'] == true,
+      _ => status['openbox_installed'] == true,
+    };
 
     setState(() {
       _isActionInProgress = true;
@@ -174,7 +175,10 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
       if (!mounted) return;
       setState(() {
         _installFraction = null;
-        _statusMessage = 'Starting the desktop: Xvfb, ${isXfce ? 'XFCE4' : 'Openbox'}, '
+        final wmLabel = _selectedWm == 'debian'
+            ? 'Debian XFCE4'
+            : (_selectedWm == 'xfce4' ? 'XFCE4' : 'Openbox');
+        _statusMessage = 'Starting the desktop: Xvfb, $wmLabel, '
             'x11vnc and noVNC. This can take a minute under emulation...';
       });
 
@@ -425,10 +429,11 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     final isVmRunning = vm.isRunning;
     final isDesktopRunning = vm.isDesktopRunning;
     final status = vm.desktopStatus;
-    final isXfce = _selectedWm == 'xfce4';
-    final isSelectedWmInstalled = isXfce
-        ? (status['xfce_installed'] == true)
-        : (status['openbox_installed'] == true);
+    final isSelectedWmInstalled = switch (_selectedWm) {
+      'xfce4' => status['xfce_installed'] == true,
+      'debian' => status['debian_installed'] == true,
+      _ => status['openbox_installed'] == true,
+    };
     final currentRes = status['resolution'] ?? _selectedResolution;
     final currentWm = status['wm'] ?? _selectedWm;
     final webPort = (status['web_port'] as num?)?.toInt() ?? DesktopService.defaultWebPort;
@@ -742,6 +747,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     required String currentWm,
   }) {
     final s = context.l10n;
+    final status = context.watch<VmState>().desktopStatus;
     return Card(
       color: AppColors.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -818,66 +824,77 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
               style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
-            Row(
+            Column(
               children: DesktopService.windowManagers.map((wm) {
                 final isSelected = isDesktopRunning ? (currentWm == wm.value) : (_selectedWm == wm.value);
+                final installedFlag = switch (wm.value) {
+                  'xfce4' => status['xfce_installed'] == true,
+                  'debian' => status['debian_installed'] == true,
+                  _ => status['openbox_installed'] == true,
+                };
                 final wmLabel = wm.value == 'openbox'
                     ? s.lightweightTitle
                     : (wm.value == 'xfce4' ? s.fullDesktopTitle : wm.label);
                 final wmDesc = wm.value == 'openbox'
                     ? s.lightweightDesc
                     : (wm.value == 'xfce4' ? s.fullDesktopDesc : wm.description);
-                return Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: isDesktopRunning
-                          ? null
-                          : () => setState(() => _selectedWm = wm.value),
-                      child: Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isSelected ? AppColors.primary.withOpacity(0.2) : AppColors.background,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(
-                            color: isSelected ? AppColors.primary : Colors.white12,
-                            width: isSelected ? 1.5 : 1.0,
-                          ),
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: isDesktopRunning
+                        ? null
+                        : () => setState(() => _selectedWm = wm.value),
+                    child: Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: isSelected ? AppColors.primary.withOpacity(0.2) : AppColors.background,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isSelected ? AppColors.primary : Colors.white12,
+                          width: isSelected ? 1.5 : 1.0,
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Text(wm.icon, style: const TextStyle(fontSize: 16)),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    wmLabel,
-                                    style: TextStyle(
-                                      color: isSelected ? Colors.white : Colors.white70,
-                                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                                      fontSize: 12,
-                                    ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(wm.icon, style: const TextStyle(fontSize: 16)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  wmLabel,
+                                  style: TextStyle(
+                                    color: isSelected ? Colors.white : Colors.white70,
+                                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                    fontSize: 13,
                                   ),
                                 ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              wmDesc,
-                              style: TextStyle(
-                                color: Colors.white.withOpacity(0.5),
-                                fontSize: 10,
                               ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
+                              if (installedFlag)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.secondary.withOpacity(0.18),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: const Text(
+                                    'Installed',
+                                    style: TextStyle(color: AppColors.secondary, fontSize: 10, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            wmDesc,
+                            style: TextStyle(
+                              color: Colors.white.withOpacity(0.55),
+                              fontSize: 11,
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -910,6 +927,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
   Widget _buildQuickAppsCard(BuildContext context) {
     final s = context.l10n;
     final apps = [
+      {'id': 'browser', 'label': s.appBrowser, 'icon': Icons.language, 'color': Colors.cyanAccent},
       {'id': 'terminal', 'label': s.appTerminal, 'icon': Icons.terminal, 'color': AppColors.primary},
       {'id': 'files', 'label': s.appFiles, 'icon': Icons.folder_open, 'color': Colors.amber},
       {'id': 'editor', 'label': s.appEditor, 'icon': Icons.edit_note, 'color': Colors.greenAccent},

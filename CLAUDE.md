@@ -68,9 +68,13 @@ Four screens: Home (VM start/stop), Terminal (SSH sessions), Settings (resources
 | Rootfs bootstrap | `scripts/_build_rootfs.sh` |
 
 ## Android Configuration
-- `minSdk 26` (Android 8.0+), `compileSdk 35`
+- `compileSdk 36`, `targetSdk 36`, `minSdk 26` (Android 8.0+)
 - Permissions: `INTERNET`, `FOREGROUND_SERVICE`, `WAKE_LOCK`
 - ABI: `arm64-v8a` only (QEMU binaries are aarch64)
+
+## Git & Release Workflow Rules
+- **Continuous Source Pushes:** Push verified source code changes continuously to GitHub (`origin/main`). Never commit `.apk`, `.aab`, `base.qcow2*`, `vmlinuz-virt`, `initramfs-virt`, keystores, or credentials.
+- **Physical Device Test Gate Before Artifacts:** Build the signed `.apk` locally and verify end-to-end on a physical Android phone **before** pushing `.aab`/`.apk` release artifacts to Google Play Console or GitHub Releases.
 
 ## Known Constraints
 - QEMU runs TCG (software emulation), so CPU throughput is ~3× slower than native — avoid compute-intensive workloads in the VM

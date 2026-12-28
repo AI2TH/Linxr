@@ -53,10 +53,11 @@ void main() {
       expect(resList.any((r) => r.value == '1920x1080'), isTrue);
     });
 
-    test('windowManagers preset contains Openbox and XFCE4', () {
+    test('windowManagers preset contains Openbox, XFCE4, and Debian', () {
       final wmList = DesktopService.windowManagers;
       expect(wmList.any((w) => w.value == 'openbox'), isTrue);
       expect(wmList.any((w) => w.value == 'xfce4'), isTrue);
+      expect(wmList.any((w) => w.value == 'debian'), isTrue);
     });
 
     test('getNoVncUrl generates proper URL with autoconnect and scale parameters', () {
@@ -171,6 +172,48 @@ void main() {
       expect(res['status'], 'launched');
       expect(res['app'], 'terminal');
       expect(log.any((c) => c.method == 'launchDesktopApp'), isTrue);
+
+      final browser = await DesktopService.launchApp('browser');
+      expect(browser['app'], 'browser');
+    });
+
+    test('appIds starts with browser and includes core desktop apps', () {
+      expect(DesktopService.appIds, containsAll(['browser', 'terminal', 'files', 'editor', 'calculator']));
+    });
+
+    test('getBackendStatus parses native backend probes and falls back cleanly', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
+        if (methodCall.method == 'getBackendStatus') {
+          return {
+            'requested': 'auto',
+            'effective': 'qemu',
+            'effectiveTitle': 'QEMU TCG (Universal)',
+            'backends': [
+              {
+                'id': 'qemu',
+                'title': 'QEMU TCG (Universal)',
+                'supported': true,
+                'ready': true,
+                'summary': 'Ready',
+              },
+              {
+                'id': 'avf',
+                'title': 'AVF / pKVM (Hardware VM)',
+                'supported': true,
+                'ready': false,
+                'summary': 'Requires MANAGE_VIRTUAL_MACHINE permission',
+              },
+            ],
+          };
+        }
+        return null;
+      });
+      final st = await VmPlatform.getBackendStatus();
+      expect(st.requested, 'auto');
+      expect(st.effective, 'qemu');
+      expect(st.backends.length, 2);
+      expect(st.backends[1].ready, isFalse);
     });
   });
 

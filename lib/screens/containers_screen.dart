@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../l10n/app_strings.dart';
 import '../services/vm_platform.dart';
 import '../theme.dart';
 import 'marketplace_screen.dart';
@@ -50,13 +51,16 @@ class ContainersScreen extends StatefulWidget {
 
 class _ContainersScreenState extends State<ContainersScreen> with WidgetsBindingObserver {
   static const _kLanAccess = 'lan_access';
+  static const _kSdcardPath = 'sdcard_path';
   static const _defaultSharePath = '/storage/emulated/0/LinxrShare';
 
   List<ContainerInfo> _containers = [];
   bool _isLoading = false;
   bool _hasFilesAccess = true;
+  String _sharedPath = _defaultSharePath;
   String _engineMode = 'fasttrack';
   bool _dockerRunning = false;
+  bool _wasVmRunning = false;
 
   @override
   void initState() {
@@ -65,6 +69,19 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
     _loadContainers();
     _checkFilesAccess();
     _loadEngineMode();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final running = context.watch<VmState>().isRunning;
+    if (running && !_wasVmRunning) {
+      _wasVmRunning = true;
+      _loadContainers();
+      _loadEngineMode();
+    } else if (!running) {
+      _wasVmRunning = false;
+    }
   }
 
   Future<void> _loadEngineMode() async {
@@ -93,7 +110,14 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
 
   Future<void> _checkFilesAccess() async {
     final has = await VmPlatform.hasAllFilesAccess();
-    if (mounted) setState(() => _hasFilesAccess = has);
+    final prefs = await SharedPreferences.getInstance();
+    final path = prefs.getString(_kSdcardPath) ?? _defaultSharePath;
+    if (mounted) {
+      setState(() {
+        _hasFilesAccess = has;
+        _sharedPath = path;
+      });
+    }
   }
 
   Future<void> _requestFilesAccess() async {
@@ -126,7 +150,10 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
     }
   }
 
-  bool _isRunning(ContainerInfo c) => c.status.toLowerCase().contains('up');
+  bool _isRunning(ContainerInfo c) {
+    final s = c.status.toLowerCase();
+    return s.contains('up') || s == 'running' || s.startsWith('running ');
+  }
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
@@ -187,25 +214,26 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
   Widget build(BuildContext context) {
     final vmState = context.watch<VmState>();
     final ready = vmState.isHealthy;
+    final s = context.l10n;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Containers'),
+        title: Text(s.navContainers),
         centerTitle: false,
         actions: [
           IconButton(
             icon: const Icon(Icons.lan_outlined),
-            tooltip: 'Port forwarding',
+            tooltip: s.portForwarding,
             onPressed: _showPortsSheet,
           ),
           IconButton(
             icon: const Icon(Icons.layers_outlined),
-            tooltip: 'Images & backup',
+            tooltip: s.imagesBackup,
             onPressed: _showImagesSheet,
           ),
           IconButton(
             icon: const Icon(Icons.storefront),
-            tooltip: 'Marketplace',
+            tooltip: s.navMarketplace,
             onPressed: () {
               Navigator.push(
                 context,
@@ -215,6 +243,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
+            tooltip: s.refresh,
             onPressed: _loadContainers,
           ),
         ],
@@ -239,7 +268,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
         backgroundColor: ready
             ? AppColors.primary
             : Colors.grey.withOpacity(0.4),
-        tooltip: ready ? 'Run container' : 'VM / Docker not ready',
+        tooltip: ready ? s.runContainer : s.vmDockerNotReady,
         child: const Icon(Icons.add, color: Colors.white),
       ),
     );
@@ -299,6 +328,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
     final currentMode = (info['mode'] as String?) ?? _engineMode;
     if (!mounted) return;
 
+    final s = context.read<LocaleController>().s;
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -324,8 +354,8 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
             ),
             const SizedBox(height: 16),
             _engineOptionCard(
-              title: 'FastTrack OCI Engine',
-              subtitle: 'crun + podman • Zero idle CPU/RAM overhead • Instant start',
+              title: s.fastTrackEngine,
+              subtitle: s.fastTrackSubtitle,
               icon: Icons.bolt,
               color: AppColors.secondary,
               selected: currentMode == 'fasttrack',
@@ -336,8 +366,8 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
             ),
             const SizedBox(height: 12),
             _engineOptionCard(
-              title: 'Standard Docker Daemon',
-              subtitle: 'dockerd + containerd • Full Docker API compatibility • Higher CPU overhead',
+              title: s.standardDockerEngine,
+              subtitle: s.standardDockerSubtitle,
               icon: Icons.directions_boat,
               color: Colors.lightBlueAccent,
               selected: currentMode == 'docker',
@@ -445,6 +475,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
   }
 
   Widget _buildVmNotRunningState() {
+    final s = context.l10n;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24.0),
@@ -453,15 +484,15 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
           children: [
             Icon(Icons.info_outline, size: 64, color: AppColors.warning),
             const SizedBox(height: 16),
-            const Text(
-              'VM is not running',
-              style: TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.bold),
+            Text(
+              s.statusStopped,
+              style: const TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
-            const Text(
-              'Start the Alpine Linux VM from the Home tab to access Docker containers.',
+            Text(
+              s.vmNotRunningBanner,
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.white60, fontSize: 14),
+              style: const TextStyle(color: Colors.white60, fontSize: 14),
             ),
           ],
         ),
@@ -470,6 +501,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
   }
 
   Widget _buildEmptyState() {
+    final s = context.l10n;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24.0),
@@ -491,7 +523,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
                 ).then((_) => _loadContainers());
               },
               icon: const Icon(Icons.storefront, size: 18),
-              label: const Text('Browse Marketplace'),
+              label: Text(s.browseMarketplace),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 foregroundColor: Colors.white,
@@ -641,11 +673,12 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
   }
 
   Future<void> _deleteContainer(String name) async {
+    final s = context.read<LocaleController>().s;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.surface,
-        title: const Text('Delete Container', style: TextStyle(color: Colors.white)),
+        title: Text(s.deleteContainer, style: const TextStyle(color: Colors.white)),
         content: Text(
           'Delete "$name"? This force-removes the container (and its writable layer).',
           style: const TextStyle(color: Colors.white70),
@@ -653,12 +686,12 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+            child: Text(s.cancel, style: const TextStyle(color: Colors.white54)),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
-            child: const Text('Delete'),
+            child: Text(s.delete),
           ),
         ],
       ),
@@ -682,7 +715,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
       );
       if (!mounted) return;
       _showSnack(
-        'Exported to $_defaultSharePath/linxr-exports/$file',
+        'Exported to $_sharedPath/linxr-exports/$file',
         color: AppColors.secondary,
       );
     } catch (e) {
@@ -748,92 +781,113 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
     );
 
     if (!mounted) return;
+    final options = _engineMode == 'fasttrack'
+        ? const ['no', 'always', 'on-failure']
+        : const ['no', 'always', 'on-failure', 'unless-stopped'];
+    var selectedPolicy = options.contains(restartController.text) ? restartController.text : options.first;
+    restartController.text = selectedPolicy;
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (sheetCtx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.of(sheetCtx).viewInsets.bottom),
-        child: Container(
-          decoration: const BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Configure Container',
-                style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Image: ${info['image'] ?? ''}  (applied via docker update, restart policy/resources)',
-                style: const TextStyle(color: Colors.white38, fontSize: 12),
-              ),
-              const SizedBox(height: 16),
-              _dialogDropdown(
-                label: 'Restart policy',
-                value: restartController.text,
-                options: const ['no', 'always', 'on-failure', 'unless-stopped'],
-                onChanged: (v) => restartController.text = v,
-              ),
-              const SizedBox(height: 12),
-              _dialogField(memoryController, 'Memory limit (MB)', 'e.g. 512 (empty = unlimited)'),
-              const SizedBox(height: 12),
-              _dialogField(cpusController, 'CPU limit (cores)', 'e.g. 1.5 (empty = unlimited)'),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.pop(sheetCtx),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white60,
-                        side: BorderSide(color: Colors.white.withOpacity(0.15)),
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+      builder: (sheetCtx) => StatefulBuilder(
+        builder: (sheetCtx, setSheetState) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(sheetCtx).viewInsets.bottom),
+          child: Container(
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Configure Container',
+                  style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Image: ${info['image'] ?? ''}  (restart policy & resources)',
+                  style: const TextStyle(color: Colors.white38, fontSize: 12),
+                ),
+                const SizedBox(height: 16),
+                _dialogDropdown(
+                  label: 'Restart policy',
+                  value: selectedPolicy,
+                  options: options,
+                  onChanged: (v) {
+                    setSheetState(() {
+                      selectedPolicy = v;
+                      restartController.text = v;
+                    });
+                  },
+                ),
+                const SizedBox(height: 12),
+                _dialogField(memoryController, 'Memory limit (MB)', 'e.g. 512 (0 = unlimited)'),
+                const SizedBox(height: 12),
+                _dialogField(cpusController, 'CPU limit (cores)', 'e.g. 1.5 (0 = unlimited)'),
+                const SizedBox(height: 20),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.pop(sheetCtx),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: Colors.white60,
+                          side: BorderSide(color: Colors.white.withOpacity(0.15)),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                        child: const Text('Cancel'),
                       ),
-                      child: const Text('Cancel'),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: ElevatedButton(
-                      onPressed: () async {
-                        Navigator.pop(sheetCtx);
-                        final restartPolicy = restartController.text.trim();
-                        final memoryMb = int.tryParse(memoryController.text.trim());
-                        final cpus = double.tryParse(cpusController.text.trim());
-                        try {
-                          await _runWithProgress('Applying config…', () => VmPlatform.updateContainer(
-                                name,
-                                restartPolicy: restartPolicy.isEmpty ? null : restartPolicy,
-                                memoryMb: memoryMb,
-                                cpus: cpus,
-                              ));
-                          _showSnack('Config updated', color: AppColors.secondary);
-                          _loadContainers();
-                        } catch (e) {
-                          _showSnack('Error: $e', color: AppColors.danger);
-                        }
-                      },
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: ElevatedButton(
+                        onPressed: () async {
+                          final restartPolicy = selectedPolicy.trim();
+                          final memoryMb = int.tryParse(memoryController.text.trim());
+                          final cpus = double.tryParse(cpusController.text.trim());
+                          Navigator.pop(sheetCtx);
+                          try {
+                            await _runWithProgress('Applying config…', () => VmPlatform.updateContainer(
+                                  name,
+                                  restartPolicy: restartPolicy.isEmpty ? null : restartPolicy,
+                                  memoryMb: memoryMb,
+                                  cpus: cpus,
+                                ));
+                            if (!mounted) return;
+                            _showSnack('Config updated', color: AppColors.secondary);
+                            _loadContainers();
+                          } catch (e) {
+                            if (!mounted) return;
+                            _showSnack('Error: $e', color: AppColors.danger);
+                          }
+                        },
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.primary,
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                        ),
+                        child: const Text('Save', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                       ),
-                      child: const Text('Save', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
                     ),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      Future.delayed(const Duration(milliseconds: 400), () {
+        restartController.dispose();
+        memoryController.dispose();
+        cpusController.dispose();
+      });
+    });
   }
 
   // ── Port forwarding (LAN access) ─────────────────────────────────────────
@@ -864,15 +918,15 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
                 children: [
                   Row(
                     children: [
-                      const Expanded(
+                      Expanded(
                         child: Text(
-                          'Port Forwarding',
-                          style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
+                          context.read<LocaleController>().s.portForwarding,
+                          style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
                         ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.add, color: AppColors.primary),
-                        tooltip: 'Add custom port',
+                        tooltip: context.read<LocaleController>().s.addCustomPort,
                         onPressed: () async {
                           final added = await _showAddPortDialog();
                           if (added == null) return;
@@ -905,7 +959,7 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
                       if (lanIp.isNotEmpty)
                         IconButton(
                           icon: const Icon(Icons.copy, size: 16, color: Colors.white54),
-                          tooltip: 'Copy IP',
+                          tooltip: context.read<LocaleController>().s.copyIp,
                           onPressed: () {
                             Clipboard.setData(ClipboardData(text: lanIp));
                             _showSnack('Copied $lanIp');
@@ -922,8 +976,8 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
                   const SizedBox(height: 12),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Allow LAN access',
-                        style: TextStyle(color: Colors.white, fontSize: 14)),
+                    title: Text(context.read<LocaleController>().s.allowLanAccess,
+                        style: const TextStyle(color: Colors.white, fontSize: 14)),
                     subtitle: const Text(
                       'Bind forwards to 0.0.0.0 so other devices on your Wi-Fi can reach them. '
                       'Takes effect on next VM start.',
@@ -1167,8 +1221,10 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
         'Saving image $image… (may take a while)',
         () => VmPlatform.saveImage(image),
       );
-      _showSnack('Saved to $_defaultSharePath/linxr-exports/$file', color: AppColors.secondary);
+      if (!mounted) return;
+      _showSnack('Saved to $_sharedPath/linxr-exports/$file', color: AppColors.secondary);
     } catch (e) {
+      if (!mounted) return;
       _showSnack('Error: $e', color: AppColors.danger);
     }
   }
@@ -1202,11 +1258,14 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
         ],
       ),
     );
-    if (result == null || result.isEmpty) return;
+    Future.delayed(const Duration(milliseconds: 400), fileController.dispose);
+    if (result == null || result.isEmpty || !mounted) return;
     try {
       await _runWithProgress('Loading image (may take a while)…', () => VmPlatform.loadImage(result));
+      if (!mounted) return;
       _showSnack('Image loaded', color: AppColors.secondary);
     } catch (e) {
+      if (!mounted) return;
       _showSnack('Error: $e', color: AppColors.danger);
     }
   }
@@ -1264,12 +1323,13 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
                           _showSnack('Name and file required', color: AppColors.danger);
                           return;
                         }
-                        _showSnack('Importing…');
                         try {
                           await _runWithProgress('Importing (may take a while)…',
                               () => VmPlatform.importContainer(name, file));
+                          if (!mounted) return;
                           _showSnack('Imported as image $name', color: AppColors.secondary);
                         } catch (e) {
+                          if (!mounted) return;
                           _showSnack('Error: $e', color: AppColors.danger);
                         }
                       },
@@ -1286,7 +1346,12 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      Future.delayed(const Duration(milliseconds: 400), () {
+        nameController.dispose();
+        fileController.dispose();
+      });
+    });
   }
 
   // ── Run-container dialog (unchanged behaviour) ───────────────────────────
@@ -1423,7 +1488,14 @@ class _ContainersScreenState extends State<ContainersScreen> with WidgetsBinding
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      Future.delayed(const Duration(milliseconds: 400), () {
+        imageController.dispose();
+        nameController.dispose();
+        cmdController.dispose();
+        portController.dispose();
+      });
+    });
   }
 
   Widget _dialogField(TextEditingController ctrl, String label, String hint) {

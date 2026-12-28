@@ -77,7 +77,7 @@ class VmResourceTest {
         try {
             // ── Diagnostics: device vs filesystem size ──────────────────────
             val devSizeBytes = exec(session, "blockdev --getsize64 /dev/vda 2>&1")
-            val resizeLog    = exec(session, "cat /tmp/resize.log 2>/dev/null || echo 'no resize log'")
+            val resizeLog    = exec(session, "cat /var/log/resize.log 2>/dev/null || echo 'no resize log'")
             val nproc        = exec(session, "nproc")
             val free         = exec(session, "free -h")
             val kernel       = exec(session, "uname -r")

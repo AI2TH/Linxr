@@ -52,14 +52,32 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
       if (methodCall.method == 'getContainerEngine') {
-        return {'mode': 'fasttrack', 'dockerd_running': false};
+        return {'mode': 'fasttrack', 'dockerRunning': false};
       }
       return null;
     });
 
     final engineInfo = await VmPlatform.getContainerEngine();
     expect(engineInfo['mode'], 'fasttrack');
-    expect(engineInfo['dockerd_running'], false);
+    expect(engineInfo['dockerRunning'], false);
+  });
+
+  test('refreshStatus preserves booting while QEMU is alive and SSH ping runs', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (MethodCall methodCall) async {
+      if (methodCall.method == 'startVm') return null;
+      if (methodCall.method == 'getVmStatus') return 'running';
+      if (methodCall.method == 'pingSsh') return false;
+      return null;
+    });
+
+    final vmState = VmState();
+    await vmState.startVm();
+    expect(vmState.status, 'booting');
+
+    await vmState.refreshStatus();
+    expect(vmState.status, 'booting');
+    vmState.dispose();
   });
 
   test('setContainerEngine invokes platform channel with mode', () async {

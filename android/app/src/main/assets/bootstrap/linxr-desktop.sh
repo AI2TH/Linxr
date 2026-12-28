@@ -52,13 +52,14 @@ DEFAULT_RES="1280x720"
 DEFAULT_WM="openbox"
 # Seconds "start" waits for every component. XFCE under QEMU TCG can take a
 # minute or more on a slow phone.
-START_TIMEOUT="${LINXR_DESKTOP_START_TIMEOUT:-300}"
+START_TIMEOUT="${LINXR_DESKTOP_START_TIMEOUT:-540}"
 # A crashed component is restarted at most this many times within 10 minutes.
 MAX_RESTARTS=5
 MANAGED_MARK="linxr-desktop:managed"
+PRELOAD_SO="/usr/local/lib/liblinxr-pixbuf-preload.so"
 
-COMMON_PKGS="xvfb x11vnc novnc websockify dbus dbus-x11 font-dejavu font-misc-misc adwaita-icon-theme hicolor-icon-theme galculator"
-OPENBOX_PKGS="openbox tint2 xterm pcmanfm mousepad xsetroot"
+COMMON_PKGS="xvfb x11vnc novnc websockify dbus dbus-x11 font-dejavu font-misc-misc adwaita-icon-theme hicolor-icon-theme galculator xsetroot"
+OPENBOX_PKGS="openbox tint2 xterm pcmanfm mousepad"
 XFCE_PKGS="xfce4 xfce4-terminal thunar mousepad xfce4-appfinder xfce4-screenshooter xfce4-taskmanager font-noto gsettings-desktop-schemas xrdb"
 
 mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null
@@ -79,6 +80,7 @@ have() {
 }
 
 json_escape() {
+    [ -n "$1" ] || return 0
     printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
@@ -94,8 +96,12 @@ die() {
 # kill -0 also succeeds for zombies, so read the state from /proc instead.
 pid_alive() {
     [ -n "${1:-}" ] && [ -r "/proc/$1/stat" ] || return 1
-    _st=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)
-    [ -n "$_st" ] && [ "$_st" != "Z" ]
+    IFS= read -r _stat_line 2>/dev/null <"/proc/$1/stat" || return 1
+    # Process names may contain spaces and closing parentheses.
+    case "${_stat_line##*) }" in
+        ""|Z\ *) return 1 ;;
+        *) return 0 ;;
+    esac
 }
 
 read_pid() {
@@ -103,14 +109,24 @@ read_pid() {
 }
 
 comp_alive() {
-    pid_alive "$(read_pid "$1")"
+    IFS= read -r _component_pid 2>/dev/null <"$STATE_DIR/$1.pid" || return 1
+    pid_alive "$_component_pid"
 }
 
 # True when something listens on the TCP port (any address).
 port_listening() {
-    _hex=$(printf ':%04X' "$1")
-    cat /proc/net/tcp /proc/net/tcp6 2>/dev/null |
-        awk -v p="$_hex" '$2 ~ (p "$") && $4 == "0A" { found = 1 } END { exit !found }'
+    case "$1" in
+        5900) _hex=:170C ;;
+        6080) _hex=:17C0 ;;
+        *) _hex=$(printf ':%04X' "$1") ;;
+    esac
+    for _table in /proc/net/tcp /proc/net/tcp6; do
+        [ -r "$_table" ] || continue
+        while read -r _slot _addr _peer _state _rest; do
+            case "$_addr/$_state" in *"$_hex/0A") return 0 ;; esac
+        done <"$_table"
+    done
+    return 1
 }
 
 log_tail() {
@@ -138,7 +154,12 @@ valid_res() {
 }
 
 conf_get() {
-    _v=$(sed -n "s/^$1=//p" "$CONF_FILE" 2>/dev/null | tail -n 1)
+    _v=
+    if [ -r "$CONF_FILE" ]; then
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            case "$_line" in "$1="*) _v=${_line#*=} ;; esac
+        done <"$CONF_FILE"
+    fi
     echo "${_v:-$2}"
 }
 
@@ -176,7 +197,8 @@ set_phase() {
 }
 
 get_phase() {
-    cat "$STATE_DIR/phase" 2>/dev/null || echo stopped
+    IFS= read -r _current_phase 2>/dev/null <"$STATE_DIR/phase" || _current_phase=stopped
+    echo "$_current_phase"
 }
 
 set_error() {
@@ -299,6 +321,14 @@ EOF
 setup_xfce_config() {
     mkdir -p /root/Desktop /root/Downloads /root/Documents
     _xc=/root/.config/xfce4/xfconf/xfce-perchannel-xml
+    _xfce_v3_flag=/etc/linxr/.xfce_defaults_v3
+    if [ ! -f "$_xfce_v3_flag" ]; then
+        mkdir -p /etc/linxr
+        rm -f /root/Desktop/Terminal.desktop /root/Desktop/Files.desktop /root/Desktop/SharedFolder.desktop \
+              /root/.config/gtk-3.0/settings.ini \
+              "$_xc/xfce4-desktop.xml" "$_xc/xfce4-panel.xml" "$_xc/xfwm4.xml" "$_xc/xsettings.xml"
+        touch "$_xfce_v3_flag"
+    fi
 
     write_managed /root/Desktop/Terminal.desktop <<EOF
 # $MANAGED_MARK
@@ -341,6 +371,34 @@ Path=/mnt/sdcard
 Terminal=false
 StartupNotify=true
 EOF
+
+    write_managed /root/Desktop/Editor.desktop <<EOF
+# $MANAGED_MARK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Text Editor
+Comment=Edit text and code files
+Exec=mousepad
+Icon=org.xfce.mousepad
+Path=/root
+Terminal=false
+StartupNotify=true
+EOF
+
+    write_managed /root/Desktop/Calculator.desktop <<EOF
+# $MANAGED_MARK
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Calculator
+Comment=Graphical calculator
+Exec=galculator
+Icon=galculator
+Path=/root
+Terminal=false
+StartupNotify=true
+EOF
     chmod +x /root/Desktop/*.desktop 2>/dev/null
 
     write_managed /root/.config/gtk-3.0/settings.ini <<EOF
@@ -351,6 +409,7 @@ gtk-icon-theme-name = Adwaita
 gtk-font-name = DejaVu Sans 10
 gtk-application-prefer-dark-theme = true
 gtk-enable-animations = false
+gtk-cursor-blink = false
 EOF
 
     write_managed "$_xc/xfce4-desktop.xml" <<EOF
@@ -370,11 +429,35 @@ EOF
     <property name="screen0" type="empty">
       <property name="monitor0" type="empty">
         <property name="workspace0" type="empty">
-          <property name="color-style" type="int" value="0"/>
+          <property name="color-style" type="int" value="2"/>
           <property name="rgba1" type="array">
-            <value type="double" value="0.14"/>
-            <value type="double" value="0.16"/>
-            <value type="double" value="0.25"/>
+            <value type="double" value="0.10"/>
+            <value type="double" value="0.27"/>
+            <value type="double" value="0.52"/>
+            <value type="double" value="1.0"/>
+          </property>
+          <property name="rgba2" type="array">
+            <value type="double" value="0.06"/>
+            <value type="double" value="0.13"/>
+            <value type="double" value="0.27"/>
+            <value type="double" value="1.0"/>
+          </property>
+          <property name="image-style" type="int" value="0"/>
+        </property>
+      </property>
+      <property name="monitorscreen" type="empty">
+        <property name="workspace0" type="empty">
+          <property name="color-style" type="int" value="2"/>
+          <property name="rgba1" type="array">
+            <value type="double" value="0.10"/>
+            <value type="double" value="0.27"/>
+            <value type="double" value="0.52"/>
+            <value type="double" value="1.0"/>
+          </property>
+          <property name="rgba2" type="array">
+            <value type="double" value="0.06"/>
+            <value type="double" value="0.13"/>
+            <value type="double" value="0.27"/>
             <value type="double" value="1.0"/>
           </property>
           <property name="image-style" type="int" value="0"/>
@@ -385,6 +468,17 @@ EOF
 </channel>
 EOF
 
+    mkdir -p /root/.config/xfce4/panel/launcher-10 \
+             /root/.config/xfce4/panel/launcher-11 \
+             /root/.config/xfce4/panel/launcher-12 \
+             /root/.config/xfce4/panel/launcher-13 \
+             /root/.config/xfce4/panel/launcher-14
+    [ -f /usr/share/applications/xfce4-appfinder.desktop ] && cp /usr/share/applications/xfce4-appfinder.desktop /root/.config/xfce4/panel/launcher-10/appfinder.desktop 2>/dev/null || true
+    [ -f /usr/share/applications/xfce4-terminal.desktop ] && cp /usr/share/applications/xfce4-terminal.desktop /root/.config/xfce4/panel/launcher-11/terminal.desktop 2>/dev/null || true
+    [ -f /usr/share/applications/thunar.desktop ] && cp /usr/share/applications/thunar.desktop /root/.config/xfce4/panel/launcher-12/thunar.desktop 2>/dev/null || true
+    [ -f /usr/share/applications/org.xfce.mousepad.desktop ] && cp /usr/share/applications/org.xfce.mousepad.desktop /root/.config/xfce4/panel/launcher-13/mousepad.desktop 2>/dev/null || true
+    [ -f /usr/share/applications/galculator.desktop ] && cp /usr/share/applications/galculator.desktop /root/.config/xfce4/panel/launcher-14/galculator.desktop 2>/dev/null || true
+
     write_managed "$_xc/xfce4-panel.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- $MANAGED_MARK -->
@@ -392,6 +486,7 @@ EOF
   <property name="configver" type="int" value="2"/>
   <property name="panels" type="array">
     <value type="int" value="1"/>
+    <value type="int" value="2"/>
     <property name="panel-1" type="empty">
       <property name="position" type="string" value="p=6;x=0;y=0"/>
       <property name="length" type="uint" value="100"/>
@@ -401,8 +496,22 @@ EOF
         <value type="int" value="1"/>
         <value type="int" value="2"/>
         <value type="int" value="3"/>
-        <value type="int" value="4"/>
         <value type="int" value="5"/>
+      </property>
+      <property name="mode" type="uint" value="0"/>
+    </property>
+    <property name="panel-2" type="empty">
+      <property name="position" type="string" value="p=10;x=0;y=0"/>
+      <property name="length" type="uint" value="1"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="autohide-behavior" type="uint" value="0"/>
+      <property name="size" type="uint" value="44"/>
+      <property name="plugin-ids" type="array">
+        <value type="int" value="10"/>
+        <value type="int" value="11"/>
+        <value type="int" value="12"/>
+        <value type="int" value="13"/>
+        <value type="int" value="14"/>
       </property>
       <property name="mode" type="uint" value="0"/>
     </property>
@@ -417,8 +526,32 @@ EOF
       <property name="expand" type="bool" value="true"/>
       <property name="style" type="uint" value="0"/>
     </property>
-    <property name="plugin-4" type="string" value="systray"/>
     <property name="plugin-5" type="string" value="clock"/>
+    <property name="plugin-10" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="appfinder.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-11" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="terminal.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-12" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="thunar.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-13" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="mousepad.desktop"/>
+      </property>
+    </property>
+    <property name="plugin-14" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="galculator.desktop"/>
+      </property>
+    </property>
   </property>
 </channel>
 EOF
@@ -481,6 +614,550 @@ patch_websockify() {
     done
 }
 
+# Install fast native PNG/SVG gdk-pixbuf loaders (built from scripts/linxr_pixbuf_loader.c)
+# so GTK3/XFCE4 apps decode icons in-process via libcairo/librsvg (~0.1s) instead of
+# spawning glycin+bwrap Rust sandboxes over D-Bus (~20-60s per icon under QEMU TCG).
+write_native_pixbuf_loaders() {
+    have gdk-pixbuf-query-loaders || return 0
+    _ldir=""
+    for _d in /usr/lib/gdk-pixbuf-2.0/*/loaders; do
+        [ -d "$_d" ] && { _ldir="$_d"; break; }
+    done
+    [ -n "$_ldir" ] || return 0
+    _vmark=/etc/linxr/.pixbuf_loaders_v1
+    if [ -f "$_vmark" ] && [ -f "$_ldir/libpixbufloader-linxr-png.so" ] && [ -f "$_ldir/libpixbufloader-linxr-svg.so" ]; then
+        return 0
+    fi
+    mkdir -p /etc/linxr
+    base64 -d <<'PNGEOF' | gzip -d >"$_ldir/libpixbufloader-linxr-png.so.tmp" && mv "$_ldir/libpixbufloader-linxr-png.so.tmp" "$_ldir/libpixbufloader-linxr-png.so"
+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
+b16/4wvM9jnkzeu/hINLwhgcAAA=
+PNGEOF
+    base64 -d <<'SVGEOF' | gzip -d >"$_ldir/libpixbufloader-linxr-svg.so.tmp" && mv "$_ldir/libpixbufloader-linxr-svg.so.tmp" "$_ldir/libpixbufloader-linxr-svg.so"
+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
+imDaePAeAAA=
+SVGEOF
+    chmod 755 "$_ldir/libpixbufloader-linxr-png.so" "$_ldir/libpixbufloader-linxr-svg.so" 2>/dev/null || true
+    gdk-pixbuf-query-loaders --update-cache >/dev/null 2>&1 && touch "$_vmark"
+}
+
+# Install fast in-process LD_PRELOAD interceptor (built from scripts/linxr_pixbuf_preload.c).
+# Alpine 3.24+ gdk-pixbuf 2.44+ routes gdk_pixbuf_new_from_{file,stream,resource}*
+# directly to built-in libglycin, bypassing loaders.cache completely.
+write_pixbuf_preload() {
+    _pmark=/etc/linxr/.pixbuf_preload_v1
+    if [ -f "$_pmark" ] && [ -s "$PRELOAD_SO" ]; then
+        return 0
+    fi
+    mkdir -p /etc/linxr /usr/local/lib
+    base64 -d <<'PRELOADEOF' | gzip -d >"$PRELOAD_SO.tmp" && chmod 755 "$PRELOAD_SO.tmp" && mv "$PRELOAD_SO.tmp" "$PRELOAD_SO" && touch "$_pmark"
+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
+PRELOADEOF
+    rm -f "$PRELOAD_SO.tmp" 2>/dev/null || true
+}
+
+# Lightweight pure-stdlib HTTP + RFC-6455 WebSocket-to-TCP proxy for noVNC.
+# Avoids importing ssl / http.server / urllib / websockify (~107s under TCG).
+write_novnc_proxy() {
+    cat <<'PROXYEOF' >/usr/local/bin/linxr-novnc-proxy
+#!/usr/bin/env python3
+import base64
+import hashlib
+import os
+import select
+import socket
+import struct
+import sys
+import threading
+
+GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".json": "application/json",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".wasm": "application/wasm",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+}
+
+
+class _BufferedSock:
+    def __init__(self, sock, initial=b""):
+        self.sock = sock
+        self.buf = bytearray(initial)
+
+    def recv_exact(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(n - len(self.buf))
+            if not chunk:
+                return None
+            self.buf.extend(chunk)
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+
+def _ws_send_frame(sock, opcode, payload=b""):
+    n = len(payload)
+    if n < 126:
+        hdr = struct.pack("!BB", 0x80 | opcode, n)
+    elif n < 65536:
+        hdr = struct.pack("!BBH", 0x80 | opcode, 126, n)
+    else:
+        hdr = struct.pack("!BBQ", 0x80 | opcode, 127, n)
+    sock.sendall(hdr + payload)
+
+
+def _ws_read_frame(bsock):
+    hdr = bsock.recv_exact(2)
+    if not hdr:
+        return None
+    b1, b2 = hdr[0], hdr[1]
+    opcode = b1 & 0x0F
+    masked = (b2 & 0x80) != 0
+    plen = b2 & 0x7F
+    if plen == 126:
+        ext = bsock.recv_exact(2)
+        if not ext:
+            return None
+        plen = struct.unpack("!H", ext)[0]
+    elif plen == 127:
+        ext = bsock.recv_exact(8)
+        if not ext:
+            return None
+        plen = struct.unpack("!Q", ext)[0]
+    mask = bsock.recv_exact(4) if masked else b""
+    if masked and not mask:
+        return None
+    payload = bsock.recv_exact(plen) if plen else b""
+    if plen and payload is None:
+        return None
+    if masked and plen:
+        m = mask * (plen // 4 + 1)
+        payload = (int.from_bytes(payload, "big") ^ int.from_bytes(m[:plen], "big")).to_bytes(plen, "big")
+    return opcode, payload
+
+
+def _bridge_ws_to_tcp(bsock, vnc, stop):
+    try:
+        while not stop.is_set():
+            frame = _ws_read_frame(bsock)
+            if frame is None:
+                break
+            op, data = frame
+            if op == 8:
+                try:
+                    _ws_send_frame(bsock.sock, 8)
+                except OSError:
+                    pass
+                break
+            if op == 9:
+                _ws_send_frame(bsock.sock, 10, data)
+            elif op in (0, 1, 2) and data:
+                vnc.sendall(data)
+    except OSError:
+        pass
+    finally:
+        stop.set()
+
+
+def _bridge_tcp_to_ws(ws, vnc, stop):
+    try:
+        while not stop.is_set():
+            r, _, _ = select.select([vnc], [], [], 1.0)
+            if not r:
+                continue
+            data = vnc.recv(65536)
+            if not data:
+                break
+            _ws_send_frame(ws, 2, data)
+    except OSError:
+        pass
+    finally:
+        stop.set()
+
+
+_STATIC_CACHE = {}
+
+
+def _read_static(full):
+    cached = _STATIC_CACHE.get(full)
+    if cached is not None:
+        return cached
+    ext = os.path.splitext(full)[1].lower()
+    ctype = MIME.get(ext, "application/octet-stream")
+    with open(full, "rb") as f:
+        body = f.read()
+    if len(_STATIC_CACHE) < 256 and len(body) <= 524288:
+        _STATIC_CACHE[full] = (ctype, body)
+    return ctype, body
+
+
+def _handle_client(conn, web_root, target_host, target_port):
+    root_real = os.path.realpath(web_root)
+    try:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        conn.settimeout(15.0)
+        buf = b""
+        while True:
+            while b"\r\n\r\n" not in buf and len(buf) < 16384:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    return
+                buf += chunk
+            if b"\r\n\r\n" not in buf:
+                return
+            head, _, buf = buf.partition(b"\r\n\r\n")
+            lines = head.decode("iso-8859-1", errors="replace").split("\r\n")
+            if not lines or " " not in lines[0]:
+                return
+            parts = lines[0].split()
+            if len(parts) < 2:
+                return
+            method, req_path = parts[0].upper(), parts[1]
+            http_ver = parts[2].upper() if len(parts) > 2 else "HTTP/1.1"
+            headers = {}
+            for line in lines[1:]:
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    headers[k.strip().lower()] = v.strip()
+
+            if headers.get("upgrade", "").lower() == "websocket":
+                key = headers.get("sec-websocket-key", "")
+                if not key:
+                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
+                    return
+                try:
+                    vnc = socket.create_connection((target_host, target_port), timeout=5.0)
+                    vnc.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    vnc.settimeout(None)
+                except OSError:
+                    conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+                    return
+                accept = base64.b64encode(hashlib.sha1(key.encode("ascii") + GUID).digest()).decode("ascii")
+                resp = [
+                    "HTTP/1.1 101 Switching Protocols",
+                    "Upgrade: websocket",
+                    "Connection: Upgrade",
+                    f"Sec-WebSocket-Accept: {accept}",
+                ]
+                protos = [p.strip() for p in headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+                if "binary" in protos:
+                    resp.append("Sec-WebSocket-Protocol: binary")
+                elif protos:
+                    resp.append(f"Sec-WebSocket-Protocol: {protos[0]}")
+                conn.sendall(("\r\n".join(resp) + "\r\n\r\n").encode("ascii"))
+                conn.settimeout(None)
+                bsock = _BufferedSock(conn, buf)
+                stop = threading.Event()
+                t1 = threading.Thread(target=_bridge_ws_to_tcp, args=(bsock, vnc, stop), daemon=True)
+                t2 = threading.Thread(target=_bridge_tcp_to_ws, args=(conn, vnc, stop), daemon=True)
+                t1.start()
+                t2.start()
+                t1.join()
+                t2.join()
+                try:
+                    vnc.close()
+                except OSError:
+                    pass
+                return
+
+            if method not in ("GET", "HEAD"):
+                conn.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                return
+
+            conn_hdr = headers.get("connection", "").lower()
+            keep_alive = ("close" not in conn_hdr) and (http_ver != "HTTP/1.0" or "keep-alive" in conn_hdr)
+            conn_resp = "keep-alive" if keep_alive else "close"
+
+            clean = req_path.split("?", 1)[0].split("#", 1)[0]
+            if clean == "/":
+                clean = "/vnc.html"
+            rel = clean.lstrip("/")
+            full = os.path.realpath(os.path.join(web_root, rel))
+            if not (full == root_real or full.startswith(root_real + os.sep)) or not os.path.isfile(full):
+                conn.sendall(
+                    f"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: {conn_resp}\r\n\r\nNot Found".encode("ascii")
+                )
+                if not keep_alive:
+                    return
+                continue
+            ctype, body = _read_static(full)
+            cache_ctrl = "no-cache" if clean.endswith((".html", ".htm")) else "public, max-age=86400"
+            hdr = (
+                f"HTTP/1.1 200 OK\r\n"
+                f"Content-Type: {ctype}\r\n"
+                f"Content-Length: {len(body)}\r\n"
+                f"Cache-Control: {cache_ctrl}\r\n"
+                f"Connection: {conn_resp}\r\n\r\n"
+            ).encode("ascii")
+            conn.sendall(hdr if method == "HEAD" else hdr + body)
+            if not keep_alive:
+                return
+    except OSError:
+        pass
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def main():
+    web_root = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/novnc"
+    listen_port = int(sys.argv[2]) if len(sys.argv) > 2 else 6080
+    target_host = sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1"
+    target_port = int(sys.argv[4]) if len(sys.argv) > 4 else 5900
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("0.0.0.0", listen_port))
+    srv.listen(64)
+    print(f"linxr-novnc-proxy listening on 0.0.0.0:{listen_port} -> {target_host}:{target_port}", flush=True)
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(
+            target=_handle_client,
+            args=(conn, web_root, target_host, target_port),
+            daemon=True,
+        ).start()
+
+
+if __name__ == "__main__":
+    main()
+PROXYEOF
+    chmod +x /usr/local/bin/linxr-novnc-proxy
+}
+
 # ── Components (run inside the supervisor) ───────────────────────────────────
 
 stopping() {
@@ -493,6 +1170,17 @@ spawn() {
     _name=$1
     shift
     "$@" </dev/null >>"$LOG_DIR/$_name.log" 2>&1 &
+    echo $! >"$STATE_DIR/$_name.pid"
+    log "started $_name (pid $!): $*"
+}
+
+spawn_gtk() {
+    _name=$1
+    shift
+    (
+        [ -r "$PRELOAD_SO" ] && export LD_PRELOAD="$PRELOAD_SO${LD_PRELOAD:+:$LD_PRELOAD}"
+        exec "$@"
+    ) </dev/null >>"$LOG_DIR/$_name.log" 2>&1 &
     echo $! >"$STATE_DIR/$_name.pid"
     log "started $_name (pid $!): $*"
 }
@@ -535,16 +1223,16 @@ wait_port() {
 start_xvfb() {
     echo "starting Xvfb" >"$STATE_DIR/stage"
     rm -f "$X_LOCK" "$X_SOCKET"
-    spawn xvfb Xvfb "$DISPLAY_NUM" -screen 0 "${RES}x24" -nolisten tcp -dpi 96 -nocursor
+    spawn xvfb Xvfb "$DISPLAY_NUM" -screen 0 "${RES}x24" -nolisten tcp -dpi 96 -nocursor -noreset -extension Composite
     _i=0
-    while [ "$_i" -lt 60 ]; do
+    while [ "$_i" -lt 240 ]; do
         stopping && return 1
         [ -S "$X_SOCKET" ] && return 0
         comp_alive xvfb || { fail_component xvfb "Xvfb exited during start-up"; return 1; }
-        sleep 0.5
+        sleep 1
         _i=$((_i + 1))
     done
-    fail_component xvfb "Xvfb did not open display $DISPLAY_NUM within 30 s"
+    fail_component xvfb "Xvfb did not open display $DISPLAY_NUM within 240 s"
 }
 
 start_dbus() {
@@ -563,28 +1251,28 @@ start_dbus() {
 }
 
 start_xfsettingsd() {
-    spawn xfsettingsd xfsettingsd --disable-wm-check
+    spawn_gtk xfsettingsd xfsettingsd --disable-wm-check
 }
 
 start_wm() {
     echo "starting window manager ($WM)" >"$STATE_DIR/stage"
     if [ "$WM" = "xfce4" ]; then
-        spawn wm xfwm4 --compositor=off
+        spawn_gtk wm xfwm4 --compositor=off
     else
-        spawn wm openbox
+        spawn_gtk wm openbox
     fi
 }
 
 start_panel() {
     if [ "$WM" = "xfce4" ]; then
-        spawn panel xfce4-panel --disable-wm-check
+        spawn_gtk panel xfce4-panel --disable-wm-check
     elif have tint2; then
-        spawn panel tint2
+        spawn_gtk panel tint2
     fi
 }
 
 start_xfdesktop() {
-    spawn xfdesktop xfdesktop --disable-wm-check
+    spawn_gtk xfdesktop xfdesktop --disable-wm-check
 }
 
 start_x11vnc() {
@@ -600,7 +1288,7 @@ start_x11vnc() {
     # -xkb:      map keysyms through XKB so symbols typed on the phone keyboard
     #            arrive as the right keys.
     spawn x11vnc x11vnc -display "$DISPLAY_NUM" -rfbport "$VNC_PORT" -nopw -forever -shared \
-        -noncache -noxdamage -noxrecord -nowf -noscr -xkb -nobell -wait 50 -defer 50
+        -noncache -noxdamage -noxrecord -nowf -noscr -xkb -nobell -wait 80 -defer 80
     wait_port x11vnc "$VNC_PORT" 60
 }
 
@@ -612,10 +1300,9 @@ start_websockify() {
     fi
     [ -f "$NOVNC_DIR/vnc.html" ] && [ ! -e "$NOVNC_DIR/index.html" ] &&
         ln -sf "$NOVNC_DIR/vnc.html" "$NOVNC_DIR/index.html"
-    patch_websockify
-    _ws=$(command -v websockify)
-    spawn websockify python3 -B "$_ws" --libserver --web "$NOVNC_DIR" "0.0.0.0:$WEB_PORT" "127.0.0.1:$VNC_PORT"
-    wait_port websockify "$WEB_PORT" 90
+    write_novnc_proxy
+    spawn websockify python3 -u -B /usr/local/bin/linxr-novnc-proxy "$NOVNC_DIR" "$WEB_PORT" 127.0.0.1 "$VNC_PORT"
+    wait_port websockify "$WEB_PORT" 60
 }
 
 # Components the supervisor restarts when they exit (Xvfb is not in the list:
@@ -640,23 +1327,88 @@ start_component() {
     esac
 }
 
+wait_proc_settle() {
+    # wait_proc_settle NAME MAX_SEC: wait until NAME finishes heavy startup CPU
+    # (three consecutive sleeping snapshots after at least 10s), exits, or times out.
+    _name=$1
+    _max=${2:-60}
+    _elapsed=0
+    _slept=0
+    echo "waiting for $_name to settle" >"$STATE_DIR/stage"
+    while [ "$_elapsed" -lt "$_max" ]; do
+        stopping && return 1
+        IFS= read -r _wpid 2>/dev/null <"$STATE_DIR/$_name.pid" || return 0
+        [ -r "/proc/$_wpid/stat" ] || return 0
+        IFS= read -r _wstat 2>/dev/null <"/proc/$_wpid/stat" || return 0
+        _wstate="${_wstat##*) }"
+        case "$_wstate" in
+            Z*|"" ) return 0 ;;
+            S*)
+                if [ "$_elapsed" -ge 10 ]; then
+                    _slept=$((_slept + 1))
+                    [ "$_slept" -ge 3 ] && return 0
+                fi
+                ;;
+            *) _slept=0 ;;
+        esac
+        sleep 2
+        _elapsed=$((_elapsed + 2))
+    done
+    return 0
+}
+
 start_all() {
     start_xvfb || return 1
     export DISPLAY="$DISPLAY_NUM"
+    if have xsetroot; then
+        xsetroot -solid "#123456" 2>/dev/null || true
+    elif have python3; then
+        python3 -c '
+import ctypes
+try:
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+    x.XRootWindow.restype = ctypes.c_ulong
+    x.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    x.XSetWindowBackground.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+    x.XClearWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x.XFlush.argtypes = [ctypes.c_void_p]
+    x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    d = x.XOpenDisplay(None)
+    if d:
+        r = x.XRootWindow(d, x.XDefaultScreen(d))
+        x.XSetWindowBackground(d, r, 0x123456)
+        x.XClearWindow(d, r)
+        x.XFlush(d)
+        x.XCloseDisplay(d)
+except Exception:
+    pass
+' 2>/dev/null || true
+    fi
+    write_native_pixbuf_loaders
+    write_pixbuf_preload
+    start_x11vnc || return 1
+    start_websockify || return 1
     start_dbus
     if [ "$WM" = "xfce4" ]; then
         setup_xfce_config
+        start_wm
+        wait_alive wm 2 || return 1
+        wait_proc_settle wm 90 || return 1
+        start_panel
+        wait_proc_settle panel 120 || return 1
+        start_xfdesktop
+        wait_proc_settle xfdesktop 90 || return 1
         start_xfsettingsd
     else
         setup_openbox_config
+        start_wm
+        wait_alive wm 2 || return 1
+        start_panel
+        have xsetroot && xsetroot -solid "#24283b" 2>/dev/null
     fi
-    start_wm
-    wait_alive wm 2 || return 1
-    start_panel
-    [ "$WM" = "xfce4" ] && start_xfdesktop
-    [ "$WM" = "openbox" ] && have xsetroot && xsetroot -solid "#24283b" 2>/dev/null
-    start_x11vnc || return 1
-    start_websockify || return 1
     echo "running" >"$STATE_DIR/stage"
 }
 
@@ -711,13 +1463,15 @@ restart_component() {
 }
 
 cmd_supervise() {
-    RES=$(get_res)
-    WM=$(get_wm)
     STOP_REQUESTED=0
-    echo $$ >"$STATE_DIR/monitor.pid"
     trap 'STOP_REQUESTED=1' TERM INT
     trap '' HUP
+    echo $$ >"$STATE_DIR/monitor.pid" || exit 1
+    RES=$(get_res)
+    WM=$(get_wm)
     export HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0
+    mkdir -p "$STATE_DIR/no-glycin"
+    export GLYCIN_DATA_DIR="$STATE_DIR/no-glycin"
     cd /root 2>/dev/null || cd /
 
     set_phase starting
@@ -788,7 +1542,11 @@ status_json() {
     _ws=$(json_bool comp_alive websockify)
     _vncl=$(json_bool port_listening "$VNC_PORT")
     _webl=$(json_bool port_listening "$WEB_PORT")
-    _running=$(json_bool desktop_healthy)
+    _running=false
+    if [ "$_xvfb:$_wmup:$_vnc:$_ws:$_vncl:$_webl" = true:true:true:true:true:true ] &&
+        [ -S "$X_SOCKET" ]; then
+        _running=true
+    fi
     _supervised=$(json_bool comp_alive monitor)
     # state: running | degraded (supervisor is restarting something, or gave
     # up on a non-essential part) | starting | failed | stopped
@@ -849,13 +1607,16 @@ stop_all() {
         pid_alive "$_m" && kill -KILL "$_m" 2>/dev/null
     fi
     teardown
+    pkill -TERM -f "linxr-novnc-proxy.*$WEB_PORT" 2>/dev/null
     pkill -TERM -f "websockify.*:$WEB_PORT" 2>/dev/null
     pkill -TERM -f "x11vnc -display $DISPLAY_NUM" 2>/dev/null
     killall -TERM xfdesktop xfce4-panel xfwm4 xfsettingsd tint2 openbox 2>/dev/null
     pkill -TERM -f "Xvfb $DISPLAY_NUM" 2>/dev/null
     sleep 0.5
+    pkill -KILL -f "linxr-novnc-proxy.*$WEB_PORT" 2>/dev/null
     pkill -KILL -f "websockify.*:$WEB_PORT" 2>/dev/null
     pkill -KILL -f "x11vnc -display $DISPLAY_NUM" 2>/dev/null
+    killall -KILL xfdesktop xfce4-panel xfwm4 xfsettingsd tint2 openbox 2>/dev/null
     pkill -KILL -f "Xvfb $DISPLAY_NUM" 2>/dev/null
     pgrep -f "Xvfb $DISPLAY_NUM" >/dev/null 2>&1 || rm -f "$X_LOCK" "$X_SOCKET"
     rm -f "$STATE_DIR/monitor.pid" "$STATE_DIR/stop" "$STATE_DIR/stage" "$STATE_DIR/failed_component"
@@ -863,9 +1624,12 @@ stop_all() {
 }
 
 cmd_stop() {
+    take_lock || true
     say "Stopping Linxr Virtual Desktop..."
     stop_all
-    clear_error
+    if [ "${1:-}" != "--keep-error" ]; then
+        clear_error
+    fi
     say "Virtual Desktop stopped."
     status_json
 }
@@ -897,7 +1661,11 @@ cmd_start() {
         exit 0
     fi
 
-    stop_all
+    if comp_alive monitor || comp_alive xvfb || comp_alive wm || comp_alive x11vnc || comp_alive websockify; then
+        stop_all
+    else
+        rm -f "$X_LOCK" "$X_SOCKET" "$STATE_DIR/monitor.pid" "$STATE_DIR/stop" "$STATE_DIR/stage" "$STATE_DIR/failed_component" 2>/dev/null || true
+    fi
     clear_error
     save_conf "$_res" "$_wm"
     for _l in xvfb wm panel xfdesktop xfsettingsd dbus x11vnc websockify apps; do
@@ -912,9 +1680,9 @@ cmd_start() {
     fi
 
     _i=0
-    while [ "$_i" -lt "$((START_TIMEOUT * 2))" ]; do
-        sleep 0.5
-        _i=$((_i + 1))
+    while [ "$_i" -lt "$START_TIMEOUT" ]; do
+        sleep 2
+        _i=$((_i + 2))
         case "$(get_phase)" in
             running|degraded)
                 if desktop_healthy; then
@@ -934,8 +1702,10 @@ cmd_start() {
                 exit 1
                 ;;
         esac
-        # Give the supervisor a moment to write its pid before checking it.
-        if [ "$_i" -gt 10 ] && ! comp_alive monitor; then
+        # Scheduling under TCG can delay registration. The overall startup
+        # timeout bounds the wait if the supervisor never writes its PID.
+        if [ -s "$STATE_DIR/monitor.pid" ] && ! comp_alive monitor; then
+            stop_all
             [ -s "$STATE_DIR/error" ] || set_error "The desktop supervisor exited unexpectedly. See the desktop log"
             set_phase failed
             echo "Error: $(cat "$STATE_DIR/error")" >&2
@@ -1021,9 +1791,6 @@ cmd_install() {
     esac
 
     ensure_apk_repos
-    # Linxr uses plain-HTTP mirrors: TLS is slow under TCG and apk verifies
-    # package signatures anyway.
-    sed -i 's|https://|http://|g' /etc/apk/repositories 2>/dev/null
     sed -i '/199.232.114.132/d' /etc/hosts 2>/dev/null
 
     # --wait: if another apk (for example the boot-time bootstrap) holds the
@@ -1046,6 +1813,7 @@ cmd_install() {
     fi
 
     patch_websockify
+    write_pixbuf_preload
     if [ "$_mode" = "xfce4" ]; then setup_xfce_config; else setup_openbox_config; fi
 
     ilog "Installation finished."
@@ -1056,15 +1824,20 @@ cmd_install() {
 
 # launch_detached CMD [ARGS...]: run an app on the desktop, detached from us.
 launch_detached() {
-    _dbus=$(sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p' "$STATE_DIR/dbus.env" 2>/dev/null)
+    _dbus=
+    if IFS= read -r _entry 2>/dev/null <"$STATE_DIR/dbus.env"; then
+        case "$_entry" in DBUS_SESSION_BUS_ADDRESS=*) _dbus=${_entry#*=} ;; esac
+    fi
     (
+        exec </dev/null >>"$LOG_DIR/apps.log" 2>&1
         cd /root 2>/dev/null || cd /
-        export DISPLAY="$DISPLAY_NUM" HOME=/root NO_AT_BRIDGE=1
+        export DISPLAY="$DISPLAY_NUM" HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GLYCIN_DATA_DIR="$STATE_DIR/no-glycin"
+        [ -r "$PRELOAD_SO" ] && export LD_PRELOAD="$PRELOAD_SO${LD_PRELOAD:+:$LD_PRELOAD}"
         [ -n "$_dbus" ] && export DBUS_SESSION_BUS_ADDRESS="$_dbus"
         if have setsid; then
-            exec setsid "$@" </dev/null >>"$LOG_DIR/apps.log" 2>&1
+            exec setsid "$@"
         fi
-        exec "$@" </dev/null >>"$LOG_DIR/apps.log" 2>&1
+        exec "$@"
     ) &
     log "launched app: $*"
 }
@@ -1121,7 +1894,7 @@ case "${1:-}" in
     status) cmd_status ;;
     start) cmd_start 0 "${2:-}" "${3:-}" ;;
     restart) cmd_start 1 "" "" ;;
-    stop) cmd_stop ;;
+    stop) cmd_stop "${2:-}" ;;
     install) cmd_install "${2:-}" ;;
     app) cmd_app "${2:-}" ;;
     log) cmd_log "${2:-}" "${3:-}" ;;

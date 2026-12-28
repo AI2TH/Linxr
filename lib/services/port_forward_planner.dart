@@ -44,7 +44,8 @@ class PortPlan {
 class PortForwardPlanner {
   PortForwardPlanner._();
 
-  static const reservedHostPorts = {2222, 7081};
+  /// SSH (2222), VNC (5900), noVNC (6080) and the VM API (7081) are reserved by Linxr.
+  static const reservedHostPorts = {2222, 5900, 6080, 7081};
 
   /// Ports of services that normally use UDP (SIP, DNS, NTP, SNMP, IPsec,
   /// OpenVPN, RADIUS, mDNS, Tailscale, WireGuard).

@@ -52,6 +52,8 @@ mkdir -p assets
 cp -r /workspace/assets/.                              assets/
 
 cp    /workspace/android/app/build.gradle               android/app/build.gradle
+[ -f /workspace/android/app/proguard-rules.pro ] && \
+    cp /workspace/android/app/proguard-rules.pro        android/app/proguard-rules.pro || true
 cp    /workspace/android/app/src/main/AndroidManifest.xml \
                                                         android/app/src/main/AndroidManifest.xml
 cp    /workspace/android/build.gradle                   android/build.gradle

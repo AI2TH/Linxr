@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../l10n/app_strings.dart';
 
 import '../services/vm_platform.dart';
 import '../theme.dart';
@@ -75,14 +76,26 @@ class _VmReleaseCardState extends State<VmReleaseCard> {
               _row('VM image built', _value('buildDate')),
             const SizedBox(height: 6),
             if (_loading)
-              const Text('Reading versions from the VM…',
-                  style: TextStyle(color: Colors.white38, fontSize: 11))
+              Text(context.l10n.readingVmVersions,
+                  style: const TextStyle(color: Colors.white38, fontSize: 11))
             else if (release == null)
-              Text(
-                running
-                    ? 'Could not read versions from the VM API.'
-                    : 'Start the VM to see the Alpine and kernel versions.',
-                style: const TextStyle(color: Colors.white38, fontSize: 11),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      running
+                          ? 'Could not read versions from the VM API.'
+                          : 'Start the VM to see the Alpine and kernel versions.',
+                      style: const TextStyle(color: Colors.white38, fontSize: 11),
+                    ),
+                  ),
+                  if (running)
+                    TextButton.icon(
+                      onPressed: _fetch,
+                      icon: const Icon(Icons.refresh, size: 14),
+                      label: Text(context.l10n.retry, style: const TextStyle(fontSize: 11)),
+                    ),
+                ],
               )
             else if (release['hasReleaseFile'] != true)
               const Text(

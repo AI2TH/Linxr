@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants.dart';
+import '../l10n/app_strings.dart';
 import '../services/ssh_credentials.dart';
 import '../services/vm_platform.dart';
 import '../theme.dart';
@@ -50,16 +51,17 @@ class _SshAccessCardState extends State<SshAccessCard> {
     if (pw == null) return;
     Clipboard.setData(ClipboardData(text: pw));
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Root password copied'), duration: Duration(seconds: 2)),
+      SnackBar(content: Text(context.read<LocaleController>().s.rootPasswordCopied), duration: const Duration(seconds: 2)),
     );
   }
 
   Future<void> _setKeyOnly(bool enable, VmState vm) async {
     final messenger = ScaffoldMessenger.of(context);
+    final s = context.read<LocaleController>().s;
     if (enable) {
       if (!vm.isRunning) {
-        messenger.showSnackBar(const SnackBar(
-          content: Text('Start the VM first: the app creates its SSH key inside the VM.'),
+        messenger.showSnackBar(SnackBar(
+          content: Text(s.keyOnlyStartVmFirst),
         ));
         return;
       }
@@ -67,7 +69,7 @@ class _SshAccessCardState extends State<SshAccessCard> {
         context: context,
         builder: (ctx) => AlertDialog(
           backgroundColor: AppColors.surface,
-          title: const Text('Key-only SSH login?', style: TextStyle(color: Colors.white)),
+          title: Text(s.keyOnlyConfirmTitle, style: const TextStyle(color: Colors.white)),
           content: const Text(
             'The app creates an SSH key in the VM and keeps the private key in '
             'Android Keystore. From the next VM start, root can no longer log '
@@ -77,8 +79,8 @@ class _SshAccessCardState extends State<SshAccessCard> {
             style: TextStyle(color: Colors.white70),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Enable')),
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(s.cancel)),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(s.enable)),
           ],
         ),
       );
@@ -109,6 +111,7 @@ class _SshAccessCardState extends State<SshAccessCard> {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<VmState>();
+    final s = context.l10n;
     final creds = _creds;
     final pw = creds?.password ?? '';
     const mono = TextStyle(color: Colors.white, fontSize: 13, fontFamily: 'monospace');
@@ -120,12 +123,17 @@ class _SshAccessCardState extends State<SshAccessCard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            if (_busy)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: LinearProgressIndicator(minHeight: 2),
+              ),
+            Row(
               children: [
-                Icon(Icons.key, color: AppColors.secondary, size: 20),
-                SizedBox(width: 10),
-                Text('SSH access',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
+                const Icon(Icons.key, color: AppColors.secondary, size: 20),
+                const SizedBox(width: 10),
+                Text(s.sshAccess,
+                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
               ],
             ),
             const SizedBox(height: 10),
@@ -136,7 +144,7 @@ class _SshAccessCardState extends State<SshAccessCard> {
             const SizedBox(height: 8),
             Row(
               children: [
-                const Text('Password: ', style: TextStyle(color: Colors.white54, fontSize: 13)),
+                Text(s.passwordLabel, style: const TextStyle(color: Colors.white54, fontSize: 13)),
                 Expanded(
                   child: Text(
                     creds == null ? '…' : (_reveal ? pw : '•' * 12),
@@ -145,13 +153,13 @@ class _SshAccessCardState extends State<SshAccessCard> {
                   ),
                 ),
                 IconButton(
-                  tooltip: _reveal ? 'Hide password' : 'Show password',
+                  tooltip: _reveal ? s.hidePassword : s.showPassword,
                   icon: Icon(_reveal ? Icons.visibility_off : Icons.visibility,
                       size: 18, color: Colors.white54),
                   onPressed: () => setState(() => _reveal = !_reveal),
                 ),
                 IconButton(
-                  tooltip: 'Copy password',
+                  tooltip: s.copyPassword,
                   icon: const Icon(Icons.copy, size: 18, color: Colors.white54),
                   onPressed: creds == null ? null : _copyPassword,
                 ),
@@ -167,8 +175,8 @@ class _SshAccessCardState extends State<SshAccessCard> {
               contentPadding: EdgeInsets.zero,
               value: _keyOnlyPref,
               onChanged: _busy ? null : (v) => _setKeyOnly(v, vm),
-              title: const Text('Key-only login',
-                  style: TextStyle(color: Colors.white, fontSize: 14)),
+              title: Text(s.keyOnlyLogin,
+                  style: const TextStyle(color: Colors.white, fontSize: 14)),
               subtitle: Text(
                 _keyOnlyPref
                     ? 'Password login is off from the next VM start. '

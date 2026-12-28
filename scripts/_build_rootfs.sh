@@ -57,8 +57,6 @@ apk --root "${ROOTFS}" --initdb --no-cache add \
     nodejs \
     npm \
     py3-pip \
-    py3-fastapi \
-    uvicorn \
     curl \
     ca-certificates \
     tar \
@@ -372,9 +370,7 @@ modprobe 9p 2>/dev/null || true
 modprobe 9pnet_virtio 2>/dev/null || true
 modprobe overlay 2>/dev/null || true
 
-# Mount tmpfs on writeable system paths (directories already exist in Alpine)
-mount -t tmpfs tmpfs /tmp
-mount -t tmpfs tmpfs /run
+# Mount writable system paths (directories already exist in Alpine)
 mount -t tmpfs tmpfs /var/log
 mount -t tmpfs tmpfs /var/run
 

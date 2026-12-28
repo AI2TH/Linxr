@@ -1,8 +1,10 @@
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../l10n/app_strings.dart';
 import '../theme.dart';
 import '../services/vm_platform.dart';
 
@@ -19,6 +21,7 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
 
   String _sharedPath = _defaultSdcardPath;
   List<FileSystemEntity> _files = [];
+  Map<String, FileStat> _fileStats = {};
   bool _isLoading = true;
   bool _hasPermission = false;
   String? _errorMessage;
@@ -75,10 +78,12 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       }
 
       if (!permitted) {
-        // If not permitted directly, let's call the platform channel check
-        permitted = await VmPlatform.requestAllFilesAccess();
+        // Check status without launching system Settings automatically;
+        // the "Grant Permission" button triggers requestAllFilesAccess().
+        permitted = await VmPlatform.hasAllFilesAccess();
       }
 
+      if (!mounted) return;
       setState(() {
         _hasPermission = permitted;
       });
@@ -86,12 +91,15 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
       if (permitted) {
         await _loadFiles();
       } else {
+        if (!mounted) return;
         setState(() {
           _isLoading = false;
           _files = [];
+          _fileStats = {};
         });
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = e.toString();
@@ -108,38 +116,57 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
 
       final List<FileSystemEntity> entities = [];
       await for (final entity in dir.list(followLinks: false)) {
-        // Only list files for simplicity in the shared folder,
-        // or files and directories. Let's include both but focus on files.
         entities.add(entity);
       }
 
-      // Sort by modified date descending, or name. Let's sort by modified date descending.
-      final fileStats = <FileSystemEntity, DateTime>{};
+      final statsByPath = <String, FileStat>{};
       for (final entity in entities) {
         try {
-          final stat = await entity.stat();
-          fileStats[entity] = stat.modified;
-        } catch (_) {
-          fileStats[entity] = DateTime.fromMillisecondsSinceEpoch(0);
-        }
+          statsByPath[entity.path] = await entity.stat();
+        } catch (_) {}
       }
 
       entities.sort((a, b) {
-        final dateA = fileStats[a] ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final dateB = fileStats[b] ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final dateA = statsByPath[a.path]?.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final dateB = statsByPath[b.path]?.modified ?? DateTime.fromMillisecondsSinceEpoch(0);
         return dateB.compareTo(dateA); // newest first
       });
 
+      if (!mounted) return;
       setState(() {
         _files = entities;
+        _fileStats = statsByPath;
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _errorMessage = 'Failed to load files: $e';
         _isLoading = false;
       });
     }
+  }
+
+  static bool _isValidEntryName(String name) {
+    if (name.isEmpty || name == '.' || name == '..') return false;
+    return !name.contains('/') && !name.contains('\\') && !name.contains('\u0000');
+  }
+
+  Future<String?> _promptEntryName({
+    required String title,
+    required String hintText,
+    required String confirmLabel,
+    bool underline = false,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _EntryNameDialog(
+        title: title,
+        hintText: hintText,
+        confirmLabel: confirmLabel,
+        underline: underline,
+      ),
+    );
   }
 
   Future<void> _requestPermission() async {
@@ -159,44 +186,23 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _importFile() async {
-    final controller = TextEditingController();
-    final fileName = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Add / Create File', style: TextStyle(color: Colors.white)),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: const TextStyle(color: Colors.white, fontSize: 13),
-          decoration: const InputDecoration(
-            hintText: 'filename.txt',
-            hintStyle: TextStyle(color: Colors.white24),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () {
-              final text = controller.text.trim();
-              if (text.isNotEmpty) {
-                Navigator.pop(context, text);
-              }
-            },
-            child: const Text('Create File'),
-          ),
-        ],
-      ),
+    final s = context.read<LocaleController>().s;
+    final fileName = await _promptEntryName(
+      title: s.createFile,
+      hintText: 'filename.txt',
+      confirmLabel: s.createFile,
     );
 
-    if (fileName == null || fileName.isEmpty) return;
+    if (fileName == null || !mounted) return;
+    if (!_isValidEntryName(fileName)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(s.invalidFileName),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+      return;
+    }
 
     try {
       setState(() => _isLoading = true);
@@ -214,41 +220,41 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to create file: $e'),
-            backgroundColor: AppColors.danger,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to create file: $e'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
     }
   }
 
   Future<void> _deleteFile(FileSystemEntity entity) async {
+    final s = context.read<LocaleController>().s;
     final name = entity.path.split('/').last;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: AppColors.surface,
-        title: const Text('Delete File', style: TextStyle(color: Colors.white)),
+        title: Text(s.deleteFile, style: const TextStyle(color: Colors.white)),
         content: Text('Are you sure you want to delete "$name"?',
             style: const TextStyle(color: Colors.white70)),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white38)),
+            child: Text(s.cancel, style: const TextStyle(color: Colors.white38)),
           ),
           TextButton(
             onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('Delete', style: TextStyle(color: AppColors.danger)),
+            child: Text(s.delete, style: const TextStyle(color: AppColors.danger)),
           ),
         ],
       ),
     );
 
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     try {
       setState(() => _isLoading = true);
@@ -263,22 +269,22 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to delete file: $e'),
-            backgroundColor: AppColors.danger,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to delete file: $e'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
     }
   }
 
   Future<void> _openSystemManager() async {
-    // Attempt to open the directory using external storage Uri
-    final folderName = _sharedPath.replaceFirst('/storage/emulated/0/', '');
-    final uriString = 'content://com.android.externalstorage.documents/document/primary%3A${Uri.encodeComponent(folderName)}';
+    const primaryPrefix = '/storage/emulated/0/';
+    final uriString = _sharedPath.startsWith(primaryPrefix)
+        ? 'content://com.android.externalstorage.documents/document/primary%3A${Uri.encodeComponent(_sharedPath.substring(primaryPrefix.length))}'
+        : 'content://com.android.externalstorage.documents/root/primary';
     try {
       final uri = Uri.parse(uriString);
       if (await canLaunchUrl(uri)) {
@@ -350,46 +356,23 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _createFolder() async {
-    final controller = TextEditingController();
-    final folderName = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        title: const Text('Create New Folder', style: TextStyle(color: Colors.white)),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: const TextStyle(color: Colors.white),
-          decoration: const InputDecoration(
-            hintText: 'Folder Name',
-            hintStyle: TextStyle(color: Colors.white38),
-            enabledBorder: UnderlineInputBorder(
-              borderSide: BorderSide(color: Colors.white24),
-            ),
-            focusedBorder: UnderlineInputBorder(
-              borderSide: BorderSide(color: AppColors.primary),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Cancel', style: TextStyle(color: Colors.white38)),
-          ),
-          TextButton(
-            onPressed: () {
-              final name = controller.text.trim();
-              if (name.isNotEmpty) {
-                Navigator.of(context).pop(name);
-              }
-            },
-            child: const Text('Create', style: TextStyle(color: AppColors.primary)),
-          ),
-        ],
-      ),
+    final folderName = await _promptEntryName(
+      title: 'Create New Folder',
+      hintText: 'Folder Name',
+      confirmLabel: 'Create',
+      underline: true,
     );
 
-    if (folderName == null || folderName.isEmpty) return;
+    if (folderName == null || !mounted) return;
+    if (!_isValidEntryName(folderName)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Invalid folder name'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
+      return;
+    }
 
     try {
       setState(() => _isLoading = true);
@@ -407,34 +390,34 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
         );
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Failed to create folder: $e'),
-            backgroundColor: AppColors.danger,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to create folder: $e'),
+          backgroundColor: AppColors.danger,
+        ),
+      );
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final s = context.l10n;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Shared Files'),
+        title: Text(s.sharedFiles),
         centerTitle: false,
         actions: [
           if (_hasPermission)
             IconButton(
               icon: const Icon(Icons.open_in_new),
-              tooltip: 'Open in system manager',
+              tooltip: s.openSystemManager,
               onPressed: _openSystemManager,
             ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
+            tooltip: s.refresh,
             onPressed: _checkPermissionAndLoadFiles,
           ),
         ],
@@ -450,16 +433,16 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                   backgroundColor: AppColors.surface,
                   foregroundColor: Colors.white,
                   icon: const Icon(Icons.create_new_folder),
-                  label: const Text('New Folder'),
+                  label: Text(s.newFolder),
                 ),
                 const SizedBox(width: 12),
                 FloatingActionButton.extended(
-                  heroTag: 'btn_import_files',
+                  heroTag: 'btn_create_file',
                   onPressed: _importFile,
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Import Files'),
+                  icon: const Icon(Icons.note_add),
+                  label: Text(s.newFile),
                 ),
               ],
             )
@@ -468,6 +451,7 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
   }
 
   Widget _buildBody() {
+    final s = context.l10n;
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -496,7 +480,7 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
             FilledButton.icon(
               onPressed: _requestPermission,
               icon: const Icon(Icons.settings),
-              label: const Text('Grant Access in Settings'),
+              label: Text(s.grantAccessSettings),
               style: FilledButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 padding: const EdgeInsets.symmetric(vertical: 14),
@@ -551,13 +535,14 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 13, height: 1.4),
               ),
+              const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   ElevatedButton.icon(
                     onPressed: _createFolder,
                     icon: const Icon(Icons.create_new_folder),
-                    label: const Text('New Folder'),
+                    label: Text(s.newFolder),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.surface,
                       foregroundColor: Colors.white,
@@ -566,8 +551,8 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
                   const SizedBox(width: 12),
                   ElevatedButton.icon(
                     onPressed: _importFile,
-                    icon: const Icon(Icons.file_upload),
-                    label: const Text('Import Files'),
+                    icon: const Icon(Icons.note_add),
+                    label: Text(s.newFile),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
@@ -609,88 +594,150 @@ class _FilesScreenState extends State<FilesScreen> with WidgetsBindingObserver {
             itemBuilder: (context, index) {
               final entity = _files[index];
               final name = entity.path.split('/').last;
+              final stat = _fileStats[entity.path];
+              final sizeStr = stat != null && entity is File ? _formatSize(stat.size) : '';
+              final dateStr = stat != null ? _formatDateTime(stat.modified) : '';
 
-              return FutureBuilder<FileStat>(
-                future: entity.stat(),
-                builder: (context, snapshot) {
-                  final stat = snapshot.data;
-                  final sizeStr = stat != null && entity is File ? _formatSize(stat.size) : '';
-                  final dateStr = stat != null ? _formatDateTime(stat.modified) : '';
-
-                  return ListTile(
-                    leading: _buildFileIcon(entity),
-                    title: Text(
-                      name,
-                      style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Row(
-                      children: [
-                        if (sizeStr.isNotEmpty) ...[
-                          Text(sizeStr, style: const TextStyle(color: Colors.white38, fontSize: 11)),
-                          const SizedBox(width: 12),
-                        ],
-                        if (dateStr.isNotEmpty)
-                          Text(dateStr, style: const TextStyle(color: Colors.white38, fontSize: 11)),
-                      ],
-                    ),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.delete_outline, color: Colors.white38, size: 20),
-                      onPressed: () => _deleteFile(entity),
-                    ),
-                    onTap: () async {
-                      if (entity is File) {
-                        try {
-                          final file = entity;
-                          final bytes = await file.readAsBytes();
-                          String textContent;
-                          try {
-                            textContent = utf8.decode(bytes);
-                            if (textContent.length > 5000) {
-                              textContent = '${textContent.substring(0, 5000)}\n\n[Truncated...]';
-                            }
-                          } catch (_) {
-                            textContent = 'Binary file (Size: ${bytes.length} bytes)';
-                          }
-
-                          if (!mounted) return;
-                          showDialog(
-                            context: context,
-                            builder: (context) => AlertDialog(
-                              backgroundColor: AppColors.surface,
-                              title: Text(name, style: const TextStyle(color: Colors.white)),
-                              content: SingleChildScrollView(
-                                child: Text(
-                                  textContent,
-                                  style: const TextStyle(color: Colors.white70, fontFamily: 'monospace', fontSize: 13),
-                                ),
-                              ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.of(context).pop(),
-                                  child: const Text('Close', style: TextStyle(color: AppColors.primary)),
-                                ),
-                              ],
-                            ),
-                          );
-                        } catch (e) {
-                          if (mounted) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text('Error reading file: $e'),
-                                backgroundColor: AppColors.danger,
-                              ),
-                            );
-                          }
+              return ListTile(
+                leading: _buildFileIcon(entity),
+                title: Text(
+                  name,
+                  style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w500),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Row(
+                  children: [
+                    if (sizeStr.isNotEmpty) ...[
+                      Text(sizeStr, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                      const SizedBox(width: 12),
+                    ],
+                    if (dateStr.isNotEmpty)
+                      Text(dateStr, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                  ],
+                ),
+                trailing: IconButton(
+                  icon: const Icon(Icons.delete_outline, color: Colors.white38, size: 20),
+                  onPressed: () => _deleteFile(entity),
+                ),
+                onTap: () async {
+                  if (entity is File) {
+                    try {
+                      final bytes = await entity.readAsBytes();
+                      String textContent;
+                      try {
+                        textContent = utf8.decode(bytes);
+                        if (textContent.length > 5000) {
+                          textContent = '${textContent.substring(0, 5000)}\n\n[Truncated...]';
                         }
+                      } catch (_) {
+                        textContent = 'Binary file (Size: ${bytes.length} bytes)';
                       }
-                    },
-                  );
+
+                      if (!mounted) return;
+                      showDialog(
+                        context: context,
+                        builder: (context) => AlertDialog(
+                          backgroundColor: AppColors.surface,
+                          title: Text(name, style: const TextStyle(color: Colors.white)),
+                          content: SingleChildScrollView(
+                            child: Text(
+                              textContent,
+                              style: const TextStyle(color: Colors.white70, fontFamily: 'monospace', fontSize: 13),
+                            ),
+                          ),
+                          actions: [
+                            TextButton(
+                              onPressed: () => Navigator.of(context).pop(),
+                              child: const Text('Close', style: TextStyle(color: AppColors.primary)),
+                            ),
+                          ],
+                        ),
+                      );
+                    } catch (e) {
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Error reading file: $e'),
+                            backgroundColor: AppColors.danger,
+                          ),
+                        );
+                      }
+                    }
+                  }
                 },
               );
             },
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class _EntryNameDialog extends StatefulWidget {
+  final String title;
+  final String hintText;
+  final String confirmLabel;
+  final bool underline;
+
+  const _EntryNameDialog({
+    required this.title,
+    required this.hintText,
+    required this.confirmLabel,
+    this.underline = false,
+  });
+
+  @override
+  State<_EntryNameDialog> createState() => _EntryNameDialogState();
+}
+
+class _EntryNameDialogState extends State<_EntryNameDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      title: Text(widget.title, style: const TextStyle(color: Colors.white)),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        style: TextStyle(color: Colors.white, fontSize: widget.underline ? 14 : 13),
+        decoration: InputDecoration(
+          hintText: widget.hintText,
+          hintStyle: TextStyle(color: widget.underline ? Colors.white38 : Colors.white24),
+          enabledBorder: widget.underline
+              ? const UnderlineInputBorder(borderSide: BorderSide(color: Colors.white24))
+              : null,
+          focusedBorder: widget.underline
+              ? const UnderlineInputBorder(borderSide: BorderSide(color: AppColors.primary))
+              : null,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel', style: TextStyle(color: Colors.white54)),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.primary,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () {
+            final text = _controller.text.trim();
+            if (text.isNotEmpty) {
+              Navigator.of(context).pop(text);
+            }
+          },
+          child: Text(widget.confirmLabel),
         ),
       ],
     );

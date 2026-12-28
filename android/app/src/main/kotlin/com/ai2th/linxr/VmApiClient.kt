@@ -20,11 +20,25 @@ class VmApiClient(private val token: String) {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    // docker pull & run for mobile TCG emulation (supports large 5.5GB images like Ollama that take 30min+)
+    // docker pull & run for mobile TCG emulation (supports pull + run up to ~80 min)
     private val containerClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(2400, TimeUnit.SECONDS) // 40 minutes timeout for heavy downloads/extractions
+        .readTimeout(4860, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    // Short-lived container lifecycle ops (start/stop/restart/rm/update)
+    private val opsClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(150, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    // Dedicated fast client for shutdown sync before QEMU termination
+    private val shutdownSyncClient = OkHttpClient.Builder()
+        .connectTimeout(2, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .writeTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private fun Request.Builder.withAuth(): Request.Builder =
@@ -39,9 +53,14 @@ class VmApiClient(private val token: String) {
                 .build()
 
             val response = client.newCall(request).execute()
-            val success = response.isSuccessful
+            val body = response.body?.string() ?: "{}"
+            val ok = response.isSuccessful
             response.close()
-            success
+            if (!ok) return false
+            val status = runCatching {
+                gson.fromJson(body, JsonObject::class.java)?.get("status")?.asString
+            }.getOrNull()
+            status == null || status == "ok"
         } catch (e: Exception) {
             Log.e(TAG, "Health check failed: ${e.message}")
             false
@@ -130,7 +149,7 @@ class VmApiClient(private val token: String) {
         }
     }
 
-    fun vmExec(cmd: String): Map<String, Any> {
+    fun vmExec(cmd: String, shortTimeout: Boolean = false): Map<String, Any> {
         val json = JsonObject().apply { addProperty("cmd", cmd) }
         val body = gson.toJson(json).toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
@@ -139,7 +158,8 @@ class VmApiClient(private val token: String) {
             .post(body)
             .build()
 
-        val response = containerClient.newCall(request).execute()
+        val http = if (shortTimeout) shutdownSyncClient else containerClient
+        val response = http.newCall(request).execute()
         if (!response.isSuccessful) {
             val err = response.body?.string() ?: response.code.toString()
             response.close()
@@ -182,15 +202,15 @@ class VmApiClient(private val token: String) {
     // ── Container lifecycle ─────────────────────────────────────────────────
 
     fun startExistingContainer(name: String) {
-        postJson("containers/start-existing", mapOf("name" to name))
+        postJson("containers/start-existing", mapOf("name" to name), opsClient)
     }
 
     fun restartContainer(name: String) {
-        postJson("containers/restart", mapOf("name" to name))
+        postJson("containers/restart", mapOf("name" to name), opsClient)
     }
 
     fun deleteContainer(name: String) {
-        postJson("containers/delete", mapOf("name" to name))
+        postJson("containers/delete", mapOf("name" to name), opsClient)
     }
 
     fun updateContainer(
@@ -203,7 +223,7 @@ class VmApiClient(private val token: String) {
         restartPolicy?.let { body["restartPolicy"] = it }
         memoryMb?.let { body["memoryMb"] = it }
         cpus?.let { body["cpus"] = it }
-        postJson("containers/update", body)
+        postJson("containers/update", body, opsClient)
     }
 
     fun inspectContainer(name: String): Map<String, Any> {
@@ -296,14 +316,14 @@ class VmApiClient(private val token: String) {
 
     // ── Helpers ─────────────────────────────────────────────────────────────
 
-    private fun postJson(path: String, body: Map<String, Any>) {
+    private fun postJson(path: String, body: Map<String, Any>, http: OkHttpClient = client) {
         val json = gson.toJson(body).toRequestBody("application/json".toMediaType())
         val request = Request.Builder()
             .url("$baseUrl/$path")
             .withAuth()
             .post(json)
             .build()
-        val response = client.newCall(request).execute()
+        val response = http.newCall(request).execute()
         if (!response.isSuccessful) {
             val err = response.body?.string() ?: response.code.toString()
             response.close()
@@ -367,10 +387,10 @@ class VmApiClient(private val token: String) {
     // ── Virtual Desktop (GUI) ────────────────────────────────────────────────
 
     // /desktop/start blocks until every desktop component is up or one has
-    // failed; the guest gives up after 180 s (300 s hard limit in the API).
+    // failed; the guest gives up after 540 s (600 s API limit + stop cleanup).
     private val desktopClient = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(330, TimeUnit.SECONDS)
+        .readTimeout(660, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
@@ -425,7 +445,7 @@ class VmApiClient(private val token: String) {
         desktopPost("/desktop/install", mapOf("mode" to mode))
 
     fun launchDesktopApp(app: String): Map<String, Any> =
-        desktopPost("/desktop/app", mapOf("app" to app), client)
+        desktopPost("/desktop/app", mapOf("app" to app), opsClient)
 
     /** Plain-text desktop log; name "all" combines every component log. */
     fun getDesktopLog(name: String, lines: Int): String {

@@ -10,6 +10,16 @@ echo "=== Alpine VM Bootstrap Starting ==="
 # Remove slow Go CLI plugins immediately to prevent docker CLI from hanging on TCG CPU
 rm -rf /usr/libexec/docker/cli-plugins 2>/dev/null || true
 
+# Stop unconditional /sbin/init dockerd/containerd immediately when FastTrack is active
+# so containerd does not burn TCG CPU for 9 minutes delaying api_server startup.
+_early_mode="fasttrack"
+if [ -f /etc/linxr_engine.mode ]; then
+    _early_mode="$(tr -d '[:space:]' < /etc/linxr_engine.mode 2>/dev/null)"
+fi
+if [ "$_early_mode" != "docker" ]; then
+    killall dockerd containerd 2>/dev/null || true
+fi
+
 # The API token comes from fw_cfg or the kernel command line. Older app
 # versions also copied it through the shared folder; drop that copy.
 if grep -q 'api_token=' /proc/cmdline 2>/dev/null; then
@@ -147,8 +157,8 @@ if ! command -v curl >/dev/null 2>&1; then
 fi
 
 if [ "$NEEDS_INSTALL" -eq 1 ]; then
-    apk update 2>/dev/null || true
-    apk add --no-cache curl 2>/dev/null || true
+    apk --wait 600 update 2>/dev/null || true
+    apk --wait 600 add --no-cache curl 2>/dev/null || true
 fi
 
 # ---------------------------------------------------------------------------
@@ -193,7 +203,7 @@ expand_rootfs() {
     fi
 }
 if ! command -v resize2fs >/dev/null 2>&1 || ! command -v tune2fs >/dev/null 2>&1; then
-    apk add --no-cache e2fsprogs e2fsprogs-extra >/dev/null 2>&1 || true
+    apk --wait 600 add --no-cache e2fsprogs e2fsprogs-extra >/dev/null 2>&1 || true
 fi
 expand_rootfs
 
@@ -202,7 +212,7 @@ expand_rootfs
 # ---------------------------------------------------------------------------
 if ! command -v sshd >/dev/null 2>&1 && ! command -v dropbear >/dev/null 2>&1; then
     echo "Installing openssh..."
-    apk add --no-cache openssh
+    apk --wait 600 add --no-cache openssh
 fi
 
 if command -v sshd >/dev/null 2>&1; then
@@ -324,14 +334,18 @@ sysctl -w net.ipv6.conf.default.disable_ipv6=1  2>/dev/null || true
 sysctl -w net.ipv4.tcp_mtu_probing=2            2>/dev/null || true
 ip link set eth0 mtu 1200                       2>/dev/null || true
 
-# nftables MSS clamping and IPv6 immediate reject
+# nftables MSS clamping and IPv6 immediate reject (idempotent across reboots)
 nft add table ip filter 2>/dev/null || true
 nft 'add chain ip filter output { type filter hook output priority 0 ; policy accept ; }' 2>/dev/null || true
-nft add rule ip filter output tcp flags syn tcp option maxseg size set 1160 2>/dev/null || true
+if ! nft list chain ip filter output 2>/dev/null | grep -q "maxseg size set 1160"; then
+    nft add rule ip filter output tcp flags syn tcp option maxseg size set 1160 2>/dev/null || true
+fi
 
 nft add table ip6 filter 2>/dev/null || true
 nft 'add chain ip6 filter output { type filter hook output priority 0 ; policy accept ; }' 2>/dev/null || true
-nft add rule ip6 filter output reject 2>/dev/null || true
+if ! nft list chain ip6 filter output 2>/dev/null | grep -q "reject"; then
+    nft add rule ip6 filter output reject 2>/dev/null || true
+fi
 
 # --- Persist for subsequent boots ---
 # Append once: this script runs on every boot and the root filesystem is
@@ -364,30 +378,50 @@ echo "Network tuning applied."
 # fetch timeout can still expire under load. Pre-configure npm to retry
 # more aggressively. Only runs if npm/Node.js is installed.
 if command -v npm >/dev/null 2>&1 || [ -d /usr/lib/node_modules ]; then
-    cat > /root/.npmrc <<'NPMEOF'
+    case "$APK_MIRROR" in
+        *aliyun*|*tsinghua*|*tuna*)
+            cat > /root/.npmrc <<'NPMEOF'
 registry=https://registry.npmmirror.com
 fetch-retry-maxtimeout=120000
 fetch-retry-mintimeout=20000
 fetch-retries=5
 NPMEOF
-    echo "npm registry set to npmmirror.com + retry config for SLIRP."
+            ;;
+        *)
+            cat > /root/.npmrc <<'NPMEOF'
+fetch-retry-maxtimeout=120000
+fetch-retry-mintimeout=20000
+fetch-retries=5
+NPMEOF
+            ;;
+    esac
+    echo "npm retry config applied for SLIRP."
 fi
 
 # ---------------------------------------------------------------------------
-# pip mirror configuration (NEW-16)
+# pip retry & mirror configuration (NEW-16)
 # ---------------------------------------------------------------------------
-# Use Tsinghua University mirror (pypi.tuna.tsinghua.edu.cn) for faster
-# pip downloads over SLIRP. Falls back silently if pip not installed yet.
 if command -v pip >/dev/null 2>&1 || command -v pip3 >/dev/null 2>&1; then
     mkdir -p /root/.config/pip
-    cat > /root/.config/pip/pip.conf <<'PIPEOF'
+    case "$APK_MIRROR" in
+        *aliyun*|*tsinghua*|*tuna*)
+            cat > /root/.config/pip/pip.conf <<'PIPEOF'
 [global]
 index-url = https://pypi.tuna.tsinghua.edu.cn/simple
 trusted-host = pypi.tuna.tsinghua.edu.cn
 timeout = 120
 retries = 5
 PIPEOF
-    echo "pip mirror set to Tsinghua (pypi.tuna.tsinghua.edu.cn)."
+            ;;
+        *)
+            cat > /root/.config/pip/pip.conf <<'PIPEOF'
+[global]
+timeout = 120
+retries = 5
+PIPEOF
+            ;;
+    esac
+    echo "pip SLIRP retry config applied."
 fi
 
 # ---------------------------------------------------------------------------
@@ -395,7 +429,7 @@ fi
 # ---------------------------------------------------------------------------
 if ! command -v sudo >/dev/null 2>&1; then
     echo "Installing sudo..."
-    apk add --no-cache sudo
+    apk --wait 600 add --no-cache sudo
 fi
 
 # Allow wheel group to use sudo without password
@@ -455,7 +489,7 @@ fi
 # Ensure FastTrack tools exist
 if ! command -v crun >/dev/null 2>&1 || ! command -v podman >/dev/null 2>&1; then
     echo "Installing FastTrack container tools (crun, podman)..."
-    apk add --no-cache crun podman netavark 2>/dev/null || true
+    apk --wait 600 add --no-cache crun podman netavark 2>/dev/null || true
 fi
 
 if [ "$ENGINE_MODE" = "docker" ]; then

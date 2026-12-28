@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import '../constants.dart';
+import '../l10n/app_strings.dart';
 import '../services/marketplace_service.dart';
 import '../services/vm_platform.dart';
 import '../theme.dart';
@@ -169,10 +170,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // If the disk size actually changed, remind the user to reset storage.
     if (oldValue != value && mounted) {
       final vm = context.read<VmState>();
-      ScaffoldMessenger.of(context).showSnackBar(
+      final messenger = ScaffoldMessenger.of(context);
+      messenger.clearSnackBars();
+      messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'Disk size changed to ${value ?? _autoDiskGb} GB. '
+            'Disk size changed to ${value != null ? _createdDiskGb(value) : _autoDiskGb} GB. '
             'Reset VM Storage to apply.',
           ),
           duration: const Duration(seconds: 6),
@@ -273,33 +276,94 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await vm.stopVm();
       await Future.delayed(const Duration(seconds: 1));
       await vm.startVm();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not restart VM: $e'), backgroundColor: AppColors.danger),
+        );
+      }
     } finally {
       if (mounted) setState(() => _restarting = false);
     }
   }
 
+  void _showLanguagePicker(BuildContext context, LocaleController localeCtrl) {
+    final s = localeCtrl.s;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text(s.chooseLanguage, style: const TextStyle(color: Colors.white)),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: kSupportedLanguages.map((opt) {
+                final selected = localeCtrl.selectedCode == opt.code;
+                final title = opt.code == 'system'
+                    ? s.languageSystemDefault
+                    : opt.nativeName;
+                final subtitle = opt.code == 'system' ? null : opt.englishName;
+                return ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: Icon(
+                    selected ? Icons.radio_button_checked : Icons.radio_button_off,
+                    color: selected ? AppColors.primary : Colors.white54,
+                    size: 20,
+                  ),
+                  title: Text(
+                    title,
+                    style: TextStyle(
+                      color: selected ? Colors.white : Colors.white70,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                    ),
+                  ),
+                  subtitle: subtitle != null
+                      ? Text(subtitle,
+                          style: const TextStyle(color: Colors.white38, fontSize: 11))
+                      : null,
+                  onTap: () {
+                    localeCtrl.setLanguage(opt.code);
+                    Navigator.pop(ctx);
+                  },
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(s.close),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _resetStorage(VmState vm) async {
+    final s = context.read<LocaleController>().s;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: AppColors.surface,
-        title: const Text('Reset VM Storage?',
-            style: TextStyle(color: Colors.white)),
-        content: const Text(
-          'This stops the VM and deletes the virtual disk.\n\n'
-          'All installed packages and files will be lost. '
-          'The new disk will be created with your current Disk Cap setting.',
-          style: TextStyle(color: Colors.white70),
+        title: Text(s.resetStorageTitle,
+            style: const TextStyle(color: Colors.white)),
+        content: Text(
+          s.resetStorageBody,
+          style: const TextStyle(color: Colors.white70),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
+            child: Text(s.cancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
-            child: const Text('Reset'),
+            child: Text(s.reset),
           ),
         ],
       ),
@@ -313,8 +377,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       await vm.refreshStatus();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Storage reset — start the VM to apply the new disk size'),
+          SnackBar(
+            content: Text(s.storageResetDone),
             backgroundColor: AppColors.secondary,
           ),
         );
@@ -336,10 +400,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<VmState>();
+    final localeCtrl = context.watch<LocaleController>();
+    final s = localeCtrl.s;
     final vmRunning = vm.isRunning || vm.isBooting;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings'), centerTitle: false),
+      appBar: AppBar(title: Text(s.navSettings), centerTitle: false),
       body: !_loaded
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -412,7 +478,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(height: 16),
                 ],
 
-                _SectionHeader('VM Resources'),
+                _SectionHeader(s.language),
+                const SizedBox(height: 8),
+                Card(
+                  color: AppColors.surface,
+                  child: ListTile(
+                    leading: const Icon(Icons.translate, color: AppColors.primary),
+                    title: Text(s.language,
+                        style: const TextStyle(color: Colors.white, fontSize: 14)),
+                    subtitle: Text(
+                      '${s.languageDesc} (${localeCtrl.displayNameFor(localeCtrl.selectedCode)})',
+                      style: const TextStyle(color: Colors.white54, fontSize: 12),
+                    ),
+                    trailing: const Icon(Icons.chevron_right, color: Colors.white54),
+                    onTap: () => _showLanguagePicker(context, localeCtrl),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                _SectionHeader(s.vmResources),
                 const SizedBox(height: 8),
 
                 // ── vCPU ──────────────────────────────────────────────────────
@@ -486,7 +569,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
 
                 const SizedBox(height: 24),
-                _SectionHeader('Shared Folder (virtio-9p)'),
+                _SectionHeader(s.storageSharedFolder),
                 const SizedBox(height: 8),
                 _SettingCard(
                   icon: Icons.folder_shared,
@@ -515,10 +598,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             label: const Text('Custom'),
                             selected: !_isQuickPath(_sdcardPath),
                             onSelected: (_) {
-                              // Focus the text field by triggering a rebuild
-                              // via setState, then focus its FocusNode if
-                              // attached. We just refocus after the rebuild.
-                              setState(() {});
+                              if (_customPathController.text.isEmpty && !_isQuickPath(_sdcardPath)) {
+                                _customPathController.text = _sdcardPath;
+                              }
+                              _pickFolder();
                             },
                           ),
                         ],
@@ -574,7 +657,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
 
                 const SizedBox(height: 24),
-                _SectionHeader('Package mirror (apk)'),
+                _SectionHeader(s.packageMirror),
                 const SizedBox(height: 8),
                 Card(
                   color: AppColors.surface,
@@ -613,7 +696,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
 
                 const SizedBox(height: 24),
-                _SectionHeader('Security'),
+                _SectionHeader(s.security),
                 const SizedBox(height: 8),
                 const SshAccessCard(),
                 const SizedBox(height: 12),
@@ -623,19 +706,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value: _requireSignedCatalog,
                     onChanged: _saveRequireSigned,
                     secondary: const Icon(Icons.verified_user, color: AppColors.primary),
-                    title: const Text('Require signed community recipes',
-                        style: TextStyle(color: Colors.white, fontSize: 14)),
-                    subtitle: const Text(
-                      'Off: an unsigned AI2TH/linxr-marketplace catalog loads with a '
-                      'warning. On: only a catalog with a valid signature loads. '
-                      'A catalog with a bad signature is always rejected.',
-                      style: TextStyle(color: Colors.white54, fontSize: 12),
+                    title: Text(s.requireSignedRecipes,
+                        style: const TextStyle(color: Colors.white, fontSize: 14)),
+                    subtitle: Text(
+                      s.requireSignedRecipesDesc,
+                      style: const TextStyle(color: Colors.white54, fontSize: 12),
                     ),
                   ),
                 ),
 
                 const SizedBox(height: 24),
-                _SectionHeader('When changes apply'),
+                _SectionHeader(s.whenChangesApply),
                 const SizedBox(height: 8),
                 Card(
                   color: AppColors.surface,
@@ -746,8 +827,8 @@ class _ResetStorageButton extends StatelessWidget {
               onPressed: onReset,
               icon: const Icon(Icons.delete_forever, size: 15,
                   color: AppColors.danger),
-              label: const Text('Reset VM Storage',
-                  style: TextStyle(color: AppColors.danger, fontSize: 12)),
+              label: Text(context.l10n.resetVmStorage,
+                  style: const TextStyle(color: AppColors.danger, fontSize: 12)),
               style: TextButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 minimumSize: Size.zero,

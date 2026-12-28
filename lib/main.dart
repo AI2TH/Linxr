@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'l10n/app_strings.dart';
 import 'screens/terminal_screen.dart';
 import 'screens/containers_screen.dart';
 import 'screens/marketplace_screen.dart';
@@ -53,8 +54,11 @@ void main() {
   };
 
   runApp(
-    ChangeNotifierProvider(
-      create: (_) => VmState(),
+    MultiProvider(
+      providers: [
+        ChangeNotifierProvider(create: (_) => VmState()),
+        ChangeNotifierProvider(create: (_) => LocaleController()),
+      ],
       child: const AlpineApp(),
     ),
   );
@@ -145,6 +149,7 @@ class _MainScreenState extends State<MainScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final s = context.l10n;
     return Scaffold(
       body: IndexedStack(
         index: _selectedIndex,
@@ -158,13 +163,13 @@ class _MainScreenState extends State<MainScreen> {
             _selectedIndex = i;
           });
         },
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.terminal), label: 'Terminal'),
-          NavigationDestination(icon: Icon(Icons.widgets), label: 'Containers'),
-          NavigationDestination(icon: Icon(Icons.storefront), label: 'Marketplace'),
-          NavigationDestination(icon: Icon(Icons.folder_open), label: 'Files'),
-          NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
+        destinations: [
+          NavigationDestination(icon: const Icon(Icons.home), label: s.navHome),
+          NavigationDestination(icon: const Icon(Icons.terminal), label: s.navTerminal),
+          NavigationDestination(icon: const Icon(Icons.widgets), label: s.navContainers),
+          NavigationDestination(icon: const Icon(Icons.storefront), label: s.navMarketplace),
+          NavigationDestination(icon: const Icon(Icons.folder_open), label: s.navFiles),
+          NavigationDestination(icon: const Icon(Icons.settings), label: s.navSettings),
         ],
       ),
     );
@@ -187,7 +192,7 @@ class _HomeScreen extends StatelessWidget {
         actions: [
           IconButton(
             icon: const Icon(Icons.desktop_windows_outlined),
-            tooltip: 'Virtual Desktop (GUI)',
+            tooltip: context.l10n.virtualDesktop,
             onPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const DesktopScreen()),
@@ -225,13 +230,14 @@ class _StatusCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<VmState>();
+    final s = context.l10n;
 
     final (label, color, icon) = switch (vm.status) {
-      'running'  => ('Running', AppColors.secondary, Icons.check_circle),
-      'booting'  => ('Booting...', AppColors.warning, Icons.hourglass_top),
-      'starting' => ('Starting...', AppColors.warning, Icons.hourglass_top),
-      'error'    => ('Error', AppColors.danger, Icons.error),
-      _          => ('Stopped', Colors.white38, Icons.stop_circle_outlined),
+      'running'  => (s.statusRunning, AppColors.secondary, Icons.check_circle),
+      'booting'  => (s.statusBooting, AppColors.warning, Icons.hourglass_top),
+      'starting' => (s.statusStarting, AppColors.warning, Icons.hourglass_top),
+      'error'    => (s.statusError, AppColors.danger, Icons.error),
+      _          => (s.statusStopped, Colors.white38, Icons.stop_circle_outlined),
     };
 
     return Card(
@@ -245,7 +251,7 @@ class _StatusCard extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Alpine Linux VM',
+                Text(s.alpineVm,
                     style: Theme.of(context)
                         .textTheme
                         .titleMedium
@@ -275,6 +281,7 @@ class _SshInfoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isRunning = context.watch<VmState>().isRunning;
+    final s = context.l10n;
 
     return Card(
       color: AppColors.surface,
@@ -287,7 +294,7 @@ class _SshInfoCard extends StatelessWidget {
               children: [
                 const Icon(Icons.terminal, color: AppColors.primary, size: 20),
                 const SizedBox(width: 8),
-                Text('Shell Access',
+                Text(s.shellAccess,
                     style: Theme.of(context)
                         .textTheme
                         .titleSmall
@@ -295,10 +302,9 @@ class _SshInfoCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            const Text(
-              'Use the Terminal tab for a built-in shell.\n'
-              'External SSH clients can also connect:',
-              style: TextStyle(color: Colors.white54, fontSize: 13),
+            Text(
+              s.shellAccessDesc,
+              style: const TextStyle(color: Colors.white54, fontSize: 13),
             ),
             const SizedBox(height: 10),
             Container(
@@ -329,6 +335,7 @@ class _VirtualDesktopCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<VmState>();
+    final s = context.l10n;
     final isVmRunning = vm.isRunning;
     final isDesktopRunning = vm.isDesktopRunning;
     final status = vm.desktopStatus;
@@ -348,13 +355,13 @@ class _VirtualDesktopCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      'Virtual Desktop (GUI)',
-                      style: TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.bold),
+                    Text(
+                      s.virtualDesktop,
+                      style: const TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      'Start VM to launch Linux GUI on your phone',
+                      s.startVmForGui,
                       style: TextStyle(color: Colors.white.withOpacity(0.4), fontSize: 12),
                     ),
                   ],
@@ -394,9 +401,9 @@ class _VirtualDesktopCard extends StatelessWidget {
                     children: [
                       Row(
                         children: [
-                          const Text(
-                            'Virtual Desktop (GUI)',
-                            style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
+                          Text(
+                            s.virtualDesktop,
+                            style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(width: 8),
                           Container(
@@ -408,7 +415,7 @@ class _VirtualDesktopCard extends StatelessWidget {
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              isDesktopRunning ? 'RUNNING' : 'STOPPED',
+                              isDesktopRunning ? s.runningBadge : s.stoppedBadge,
                               style: TextStyle(
                                 color: isDesktopRunning ? AppColors.secondary : Colors.white54,
                                 fontSize: 10,
@@ -446,20 +453,31 @@ class _VirtualDesktopCard extends StatelessWidget {
                   Expanded(
                     child: ElevatedButton.icon(
                       icon: const Icon(Icons.touch_app, size: 18),
-                      label: const Text('Launch Desktop', style: TextStyle(fontWeight: FontWeight.bold)),
+                      label: Text(s.launch, style: const TextStyle(fontWeight: FontWeight.bold)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,
                         foregroundColor: Colors.white,
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                       ),
-                      onPressed: () => DesktopService.launchDesktopInApp(context: context),
+                      onPressed: () async {
+                        await vm.refreshDesktopStatus(force: true);
+                        if (!context.mounted) return;
+                        if (!vm.isDesktopRunning) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Virtual Desktop is not running. Tap Manage to start or inspect logs.')),
+                          );
+                          return;
+                        }
+                        final port = (vm.desktopStatus['web_port'] as num?)?.toInt() ?? DesktopService.defaultWebPort;
+                        await DesktopService.launchDesktopInApp(port: port, context: context);
+                      },
                     ),
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.tune, size: 16),
-                    label: const Text('Manage'),
+                    label: Text(s.manage),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white70,
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -485,8 +503,8 @@ class _VirtualDesktopCard extends StatelessWidget {
                       ),
                       label: Text(
                         vm.isDesktopLoading
-                            ? 'Starting Desktop...'
-                            : (status['installed'] == true ? 'Start Desktop' : 'Install Desktop'),
+                            ? s.startingDesktop
+                            : (status['installed'] == true ? s.startDesktop : s.installDesktop),
                         style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                       style: ElevatedButton.styleFrom(
@@ -507,11 +525,11 @@ class _VirtualDesktopCard extends StatelessWidget {
                               void showFailure(String reason) {
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    content: Text('Failed to start Virtual Desktop: $reason'),
+                                    content: Text(s.failedStartDesktop(reason)),
                                     backgroundColor: AppColors.danger,
                                     duration: const Duration(seconds: 8),
                                     action: SnackBarAction(
-                                      label: 'Details',
+                                      label: s.details,
                                       textColor: Colors.white,
                                       onPressed: () => Navigator.of(context).push(
                                         MaterialPageRoute(builder: (_) => const DesktopScreen()),
@@ -543,7 +561,7 @@ class _VirtualDesktopCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     icon: const Icon(Icons.tune, size: 16),
-                    label: const Text('Configure'),
+                    label: Text(s.configure),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white70,
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -572,6 +590,7 @@ class _ControlButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<VmState>();
+    final s = context.l10n;
 
     if (vm.isLoading) {
       return const Center(child: CircularProgressIndicator());
@@ -583,10 +602,10 @@ class _ControlButton extends StatelessWidget {
         children: [
           const Center(child: CircularProgressIndicator()),
           const SizedBox(height: 10),
-          const Text(
-            'Booting — pinging SSH...',
+          Text(
+            s.bootingSshHint,
             textAlign: TextAlign.center,
-            style: TextStyle(color: Colors.white38, fontSize: 12),
+            style: const TextStyle(color: Colors.white38, fontSize: 12),
           ),
         ],
       );
@@ -596,7 +615,7 @@ class _ControlButton extends StatelessWidget {
       return FilledButton.icon(
         onPressed: () => vm.stopVm(),
         icon: const Icon(Icons.stop),
-        label: const Text('Stop VM'),
+        label: Text(s.stopVm),
         style: FilledButton.styleFrom(
           backgroundColor: AppColors.danger,
           padding: const EdgeInsets.symmetric(vertical: 14),
@@ -610,17 +629,17 @@ class _ControlButton extends StatelessWidget {
         FilledButton.icon(
           onPressed: () => vm.startVm(),
           icon: const Icon(Icons.play_arrow),
-          label: const Text('Start VM'),
+          label: Text(s.startVm),
           style: FilledButton.styleFrom(
             backgroundColor: AppColors.primary,
             padding: const EdgeInsets.symmetric(vertical: 14),
           ),
         ),
         const SizedBox(height: 8),
-        const Text(
-          'Boot + SSH ready takes ~15–30 sec',
+        Text(
+          s.bootReadyHint,
           textAlign: TextAlign.center,
-          style: TextStyle(color: Colors.white38, fontSize: 12),
+          style: const TextStyle(color: Colors.white38, fontSize: 12),
         ),
       ],
     );
@@ -673,6 +692,7 @@ class _SystemLogConsoleState extends State<_SystemLogConsole> {
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<VmState>();
+    final s = context.l10n;
     final isBooting = vm.isBooting;
 
     // Auto-expand logs while booting
@@ -697,7 +717,7 @@ class _SystemLogConsoleState extends State<_SystemLogConsole> {
                   const Icon(Icons.bug_report_outlined, color: Colors.white70, size: 18),
                   const SizedBox(width: 8),
                   Text(
-                    'System & VM Logs (${_logs.length})',
+                    '${s.systemVmLogs} (${_logs.length})',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 13,
@@ -707,22 +727,22 @@ class _SystemLogConsoleState extends State<_SystemLogConsole> {
                   const Spacer(),
                   IconButton(
                     icon: const Icon(Icons.copy, size: 16, color: Colors.white54),
-                    tooltip: 'Copy logs',
+                    tooltip: s.copyLogs,
                     onPressed: _logs.isEmpty
                         ? null
                         : () {
                             Clipboard.setData(ClipboardData(text: _logs.join('\n')));
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Logs copied to clipboard'),
-                                duration: Duration(seconds: 2),
+                              SnackBar(
+                                content: Text(s.logsCopied),
+                                duration: const Duration(seconds: 2),
                               ),
                             );
                           },
                   ),
                   IconButton(
                     icon: const Icon(Icons.delete_outline, size: 16, color: Colors.white54),
-                    tooltip: 'Clear logs',
+                    tooltip: s.clearLogs,
                     onPressed: _logs.isEmpty
                         ? null
                         : () async {

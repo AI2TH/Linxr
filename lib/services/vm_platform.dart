@@ -504,9 +504,12 @@ class VmState extends ChangeNotifier {
   }
 
   bool _isPingingSsh = false;
+  int _sshPingAttempts = 0;
+  static const int _maxSshPingAttempts = 120; // 4 minutes max (2s interval)
 
   void _startSshPing() {
     _sshPingTimer?.cancel();
+    _sshPingAttempts = 0;
     _sshPingTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (_status != 'booting') {
         _sshPingTimer?.cancel();
@@ -516,6 +519,7 @@ class VmState extends ChangeNotifier {
       if (_isPingingSsh) return;
       _isPingingSsh = true;
       try {
+        _sshPingAttempts++;
         // If QEMU died during boot (bad image, out of memory), stop waiting
         // for SSH instead of showing "booting" forever.
         if (await VmPlatform.getVmStatus() == 'stopped') {
@@ -535,6 +539,12 @@ class VmState extends ChangeNotifier {
           _sshPingTimer = null;
           _startPolling();
           notifyListeners();
+        } else if (_sshPingAttempts >= _maxSshPingAttempts) {
+          _sshPingTimer?.cancel();
+          _sshPingTimer = null;
+          _status = 'error';
+          _errorMessage = 'SSH did not become reachable within 4 minutes. Check VM logs.';
+          notifyListeners();
         }
       } finally {
         _isPingingSsh = false;
@@ -545,12 +555,12 @@ class VmState extends ChangeNotifier {
   Future<void> stopVm() async {
     _isLoading = true;
     notifyListeners();
-    _stopPolling();
-    _sshPingTimer?.cancel();
-    _sshPingTimer = null;
 
     try {
       await VmPlatform.stopVm();
+      _stopPolling();
+      _sshPingTimer?.cancel();
+      _sshPingTimer = null;
       _status = 'stopped';
       _errorMessage = null;
     } catch (e) {
@@ -564,7 +574,14 @@ class VmState extends ChangeNotifier {
 
   Future<void> refreshStatus() async {
     try {
-      _status = await VmPlatform.getVmStatus();
+      final hostStatus = await VmPlatform.getVmStatus();
+      if (_status == 'booting' && hostStatus == 'running') {
+        if (_sshPingTimer == null) {
+          _startSshPing();
+        }
+        return;
+      }
+      _status = hostStatus;
       if (_status == 'running') {
         _startPolling();
       } else {
@@ -630,8 +647,11 @@ class VmState extends ChangeNotifier {
     }
   }
 
+  int _pollTick = 0;
+
   void _startPolling() {
     _pollTimer?.cancel();
+    _pollTick = 0;
     _pollTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
       if (_isPolling) return;
       if (_status != 'running') {
@@ -641,14 +661,32 @@ class VmState extends ChangeNotifier {
       _isPolling = true;
       try {
         final s = await VmPlatform.getVmStatus();
-        final h = s == 'running' ? await VmPlatform.checkHealth() : false;
-        if (s != _status || h != _isHealthy) {
+        if (s != _status) {
           _status = s;
+          if (s != 'running') {
+            _isHealthy = false;
+            _stopPolling();
+          }
+          notifyListeners();
+          return;
+        }
+        _pollTick++;
+        final dState = _desktopStatus['state'] as String? ?? '';
+        final iState = _desktopStatus['install_state'] as String? ?? '';
+        final busy = !_isHealthy ||
+            dState == 'starting' ||
+            dState == 'degraded' ||
+            iState == 'running';
+        if (!busy && _pollTick % 3 != 0) {
+          return;
+        }
+        final h = await VmPlatform.checkHealth();
+        if (h != _isHealthy) {
           _isHealthy = h;
           notifyListeners();
         }
         if (h) {
-          refreshDesktopStatus();
+          await refreshDesktopStatus();
         }
       } finally {
         _isPolling = false;

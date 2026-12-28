@@ -126,12 +126,13 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    "getDeviceInfo" -> {
-                        try {
-                            result.success(vmManager.getDeviceInfo())
+                    "getDeviceInfo" -> executor.execute {
+                        val info = try {
+                            vmManager.getDeviceInfo()
                         } catch (e: Exception) {
-                            result.success(mapOf("cores" to 4, "totalRamMb" to 4096, "freeStorageGb" to 32))
+                            mapOf("cores" to 4, "totalRamMb" to 4096, "freeStorageGb" to 32)
                         }
+                        if (!isFinishing && !isDestroyed) runOnUiThread { result.success(info) }
                     }
 
                     "resetStorage" -> executor.execute {
@@ -344,34 +345,44 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    "getPortForwards" -> {
-                        result.success(vmManager.getPortForwards())
+                    "getPortForwards" -> executor.execute {
+                        val forwards = vmManager.getPortForwards()
+                        if (!isFinishing && !isDestroyed) runOnUiThread { result.success(forwards) }
                     }
 
-                    "addPortForward" -> {
+                    "addPortForward" -> executor.execute {
                         val host = call.argument<Int>("host")
                         val guest = call.argument<Int>("guest")
                         val desc = call.argument<String>("desc") ?: ""
                         if (host == null || guest == null || host !in 1..65535 || guest !in 1..65535) {
-                            result.error("PORT_ADD_ERROR", "host and guest ports must be 1-65535", null)
+                            if (!isFinishing && !isDestroyed) runOnUiThread {
+                                result.error("PORT_ADD_ERROR", "host and guest ports must be 1-65535", null)
+                            }
                         } else if (host in VmManager.RESERVED_HOST_PORTS) {
-                            result.error("PORT_ADD_ERROR", "Host port $host is reserved by Linxr (SSH, VM API or Virtual Desktop)", null)
+                            if (!isFinishing && !isDestroyed) runOnUiThread {
+                                result.error("PORT_ADD_ERROR", "Host port $host is reserved by Linxr (SSH, VM API or Virtual Desktop)", null)
+                            }
                         } else {
-                            result.success(vmManager.addPortForward(host, guest, desc))
+                            val ok = vmManager.addPortForward(host, guest, desc)
+                            if (!isFinishing && !isDestroyed) runOnUiThread { result.success(ok) }
                         }
                     }
 
-                    "removePortForward" -> {
+                    "removePortForward" -> executor.execute {
                         val host = call.argument<Int>("host")
                         if (host == null) {
-                            result.error("PORT_REMOVE_ERROR", "host required", null)
+                            if (!isFinishing && !isDestroyed) runOnUiThread {
+                                result.error("PORT_REMOVE_ERROR", "host required", null)
+                            }
                         } else {
-                            result.success(vmManager.removePortForward(host))
+                            val ok = vmManager.removePortForward(host)
+                            if (!isFinishing && !isDestroyed) runOnUiThread { result.success(ok) }
                         }
                     }
 
-                    "getLanIp" -> {
-                        result.success(vmManager.getLanIp())
+                    "getLanIp" -> executor.execute {
+                        val ip = vmManager.getLanIp()
+                        if (!isFinishing && !isDestroyed) runOnUiThread { result.success(ip) }
                     }
 
                     "hasAllFilesAccess" -> {
@@ -410,14 +421,14 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
-                    "getVmLogs" -> {
+                    "getVmLogs" -> executor.execute {
                         val logs = vmManager.getVmLogs()
-                        result.success(logs)
+                        if (!isFinishing && !isDestroyed) runOnUiThread { result.success(logs) }
                     }
 
-                    "clearVmLogs" -> {
+                    "clearVmLogs" -> executor.execute {
                         vmManager.clearVmLogs()
-                        result.success(true)
+                        if (!isFinishing && !isDestroyed) runOnUiThread { result.success(true) }
                     }
 
                     "getDesktopStatus" -> executor.execute {
@@ -508,6 +519,7 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "pickFolder" -> {
+                        pendingFolderResult?.success(null)
                         pendingFolderResult = result
                         try {
                             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -554,6 +566,13 @@ class MainActivity : FlutterActivity() {
         if (requestCode == REQUEST_PICK_FOLDER) {
             if (resultCode == Activity.RESULT_OK && data?.data != null) {
                 val uri = data.data!!
+                runCatching {
+                    val takeFlags = (data.flags) and
+                        (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                    if (takeFlags != 0) {
+                        contentResolver.takePersistableUriPermission(uri, takeFlags)
+                    }
+                }
                 val path = parseDocumentTreeUri(uri)
                 pendingFolderResult?.success(path)
             } else {
@@ -566,16 +585,18 @@ class MainActivity : FlutterActivity() {
     private fun parseDocumentTreeUri(uri: Uri): String? {
         return try {
             val docId = DocumentsContract.getTreeDocumentId(uri)
-            val split = docId.split(":")
+            val split = docId.split(":", limit = 2)
             val type = split[0]
-            if (type.equals("primary", ignoreCase = true)) {
-                if (split.size > 1) {
-                    "/storage/emulated/0/" + split[1]
-                } else {
-                    "/storage/emulated/0"
+            val sub = if (split.size > 1) split[1].trimStart('/') else ""
+            when {
+                type.equals("primary", ignoreCase = true) ->
+                    if (sub.isNotEmpty()) "/storage/emulated/0/$sub" else "/storage/emulated/0"
+                Regex("^[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}$").matches(type) ->
+                    if (sub.isNotEmpty()) "/storage/$type/$sub" else "/storage/$type"
+                else -> {
+                    Log.w(TAG, "Unsupported SAF tree documentId: $docId")
+                    null
                 }
-            } else {
-                "/storage/" + type + "/" + (if (split.size > 1) split[1] else "")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing document tree URI: ${e.message}")

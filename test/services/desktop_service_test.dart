@@ -19,7 +19,7 @@ void main() {
           'running': true,
           'wm': 'openbox',
           'resolution': '1280x720',
-          'novnc_port': 6080,
+          'web_port': 6080,
           'vnc_port': 5900,
         };
       } else if (methodCall.method == 'startDesktop') {
@@ -148,7 +148,7 @@ void main() {
       expect(status['installed'], isTrue);
       expect(status['running'], isTrue);
       expect(status['wm'], 'openbox');
-      expect(status['novnc_port'], 6080);
+      expect(status['web_port'], 6080);
       expect(log.any((c) => c.method == 'getDesktopStatus'), isTrue);
     });
 

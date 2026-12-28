@@ -98,11 +98,11 @@ def _q(value: str) -> str:
     return quote(value, safe="/:@")
 
 
-def _docker_socket_request(method: str, path: str, body: bytes = None) -> tuple:
+def _docker_socket_request(method: str, path: str, body: bytes = None, timeout: float = 10.0) -> tuple:
     """Send direct HTTP request over Unix domain socket /var/run/docker.sock (<5ms)."""
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(10.0)
+        s.settimeout(timeout)
         s.connect("/var/run/docker.sock")
         req = f"{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n"
         if body:
@@ -239,16 +239,21 @@ def _resolve_share_file(file_name: str) -> str:
 
 
 
-def _is_port_listening(port_hex: str) -> bool:
+def _desktop_listeners() -> set:
+    ports = set()
     try:
         with open("/proc/net/tcp", "r") as f:
             for line in f:
                 parts = line.split()
-                if len(parts) >= 4 and parts[1].endswith(port_hex) and parts[3] == "0A":
-                    return True
-    except Exception:
+                if len(parts) >= 4 and parts[3] == "0A":
+                    port = parts[1][-5:]
+                    if port in (DESKTOP_VNC_PORT_HEX, DESKTOP_WEB_PORT_HEX):
+                        ports.add(port)
+                        if len(ports) == 2:
+                            break
+    except OSError:
         pass
-    return False
+    return ports
 
 
 # ── Virtual Desktop ──────────────────────────────────────────────────────────
@@ -269,8 +274,8 @@ DESKTOP_WEB_URL = (
 DESKTOP_WMS = {"openbox": "openbox", "lightweight": "openbox", "xfce4": "xfce4", "xfce": "xfce4", "full": "xfce4"}
 DESKTOP_APPS = ("terminal", "files", "editor", "calculator", "calc")
 DESKTOP_LOGS = ("desktop", "install", "xvfb", "wm", "panel", "xfdesktop", "xfsettingsd", "dbus", "x11vnc", "websockify", "apps")
-# linxr-desktop gives up after 180 s; this only guards against a hung script.
-DESKTOP_START_TIMEOUT = 300
+# linxr-desktop gives up after 540 s; this guards against a hung script.
+DESKTOP_START_TIMEOUT = 600
 # linxr-desktop exit codes -> HTTP status (anything else is a 500).
 DESKTOP_RC_HTTP = {2: 400, 3: 409, 4: 409, 75: 409}
 _desktop_start_lock = threading.Lock()
@@ -384,8 +389,9 @@ def _get_desktop_status() -> dict:
     wm_up = _desktop_alive("wm")
     vnc = _desktop_alive("x11vnc")
     ws = _desktop_alive("websockify")
-    vnc_listening = _is_port_listening(DESKTOP_VNC_PORT_HEX)
-    web_listening = _is_port_listening(DESKTOP_WEB_PORT_HEX)
+    listeners = _desktop_listeners()
+    vnc_listening = DESKTOP_VNC_PORT_HEX in listeners
+    web_listening = DESKTOP_WEB_PORT_HEX in listeners
     running = (
         xvfb and os.path.exists(DESKTOP_X_SOCKET) and wm_up and
         vnc and vnc_listening and ws and web_listening
@@ -538,6 +544,20 @@ def _get_engine_mode() -> str:
     return "fasttrack"
 
 
+def _ensure_docker_daemon_json() -> None:
+    os.makedirs("/etc/docker", exist_ok=True)
+    path = "/etc/docker/daemon.json"
+    if not os.path.isfile(path):
+        with open(path, "w") as f:
+            json.dump({
+                "storage-driver": "vfs",
+                "iptables": False,
+                "bridge": "none",
+                "mtu": 1200,
+                "dns": ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"],
+            }, f, indent=2)
+
+
 def _set_engine_mode(mode: str) -> dict:
     mode = mode.strip().lower()
     if mode not in ("fasttrack", "docker"):
@@ -549,22 +569,44 @@ def _set_engine_mode(mode: str) -> dict:
         logger.warning("Could not write engine mode: %s", e)
 
     if mode == "docker":
-        if not os.path.exists("/var/run/docker.sock"):
+        if not (_check_docker_socket()[0] if os.path.exists("/var/run/docker.sock") else False):
             logger.info("Starting Docker daemon on demand...")
+            _ensure_docker_daemon_json()
+            for sock in ("/var/run/docker.sock", "/run/containerd/containerd.sock"):
+                try:
+                    if os.path.exists(sock):
+                        os.unlink(sock)
+                except OSError:
+                    pass
             subprocess.Popen(
-                "containerd >/var/log/containerd.log 2>&1 & dockerd --containerd=/run/containerd/containerd.sock >/var/log/dockerd.log 2>&1 &",
-                shell=True
+                "containerd >/var/log/containerd.log 2>&1 & "
+                "i=0; while [ $i -lt 15 ] && [ ! -S /run/containerd/containerd.sock ]; do sleep 0.5; i=$((i+1)); done; "
+                "dockerd --containerd=/run/containerd/containerd.sock >/var/log/dockerd.log 2>&1 &",
+                shell=True,
             )
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                if os.path.exists("/var/run/docker.sock") and _check_docker_socket()[0]:
+                    break
+                time.sleep(0.5)
     else:
         logger.info("Stopping Docker daemon to free emulated CPU...")
-        subprocess.run("killall -9 dockerd containerd 2>/dev/null || true", shell=True)
+        subprocess.run("killall -TERM dockerd containerd 2>/dev/null || true", shell=True)
+        time.sleep(0.5)
+        subprocess.run("killall -KILL dockerd containerd 2>/dev/null || true", shell=True)
+        for sock in ("/var/run/docker.sock", "/run/containerd/containerd.sock"):
+            try:
+                if os.path.exists(sock):
+                    os.unlink(sock)
+            except OSError:
+                pass
 
     return _get_engine_info()
 
 
 def _get_engine_info() -> dict:
     mode = _get_engine_mode()
-    has_docker = os.path.exists("/var/run/docker.sock")
+    has_docker = os.path.exists("/var/run/docker.sock") and _check_docker_socket()[0]
     has_crun = shutil.which("crun") is not None
     has_podman = shutil.which("podman") is not None
     has_buildah = shutil.which("buildah") is not None
@@ -742,7 +784,7 @@ class VmApiHandler(BaseHTTPRequestHandler):
                             image = c.get("Image", "")
                             status = c.get("Status", "") or c.get("State", "")
                             ports = []
-                            for p in c.get("Ports", []):
+                            for p in (c.get("Ports") or []):
                                 if isinstance(p, dict):
                                     hp = p.get("hostPort") or p.get("PublicPort")
                                     cp = p.get("containerPort") or p.get("PrivatePort")
@@ -772,12 +814,12 @@ class VmApiHandler(BaseHTTPRequestHandler):
                 raw_list = json.loads(data.decode("utf-8", errors="ignore"))
                 containers = []
                 for c in raw_list:
-                    names = c.get("Names", [])
+                    names = c.get("Names") or []
                     name = names[0].lstrip("/") if names else "unknown"
                     image = c.get("Image", "")
                     status = c.get("Status", "") or c.get("State", "")
                     ports = []
-                    for p in c.get("Ports", []):
+                    for p in (c.get("Ports") or []):
                         if isinstance(p, dict) and "PublicPort" in p:
                             ports.append(f"{p['PublicPort']}->{p.get('PrivatePort','')}/{p.get('Type','')}")
                     containers.append({
@@ -825,13 +867,18 @@ class VmApiHandler(BaseHTTPRequestHandler):
             try:
                 c = json.loads(out)[0]
                 host_config = c.get("HostConfig", {}) or {}
-                restart_policy = (host_config.get("RestartPolicy") or {}).get("Name", "no")
-                memory_bytes = host_config.get("Memory", 0) or 0
-                nano_cpus = host_config.get("NanoCpus", 0) or 0
+                restart_policy = (host_config.get("RestartPolicy") or {}).get("Name") or "no"
+                memory_bytes = host_config.get("Memory") or 0
+                nano_cpus = host_config.get("NanoCpus") or 0
+                if not nano_cpus:
+                    cpu_quota = host_config.get("CpuQuota") or 0
+                    cpu_period = host_config.get("CpuPeriod") or 0
+                    if cpu_quota > 0 and cpu_period > 0:
+                        nano_cpus = int((cpu_quota / cpu_period) * 1e9)
                 conf = c.get("Config", {}) or {}
                 self._send_json(200, {
                     "name": name,
-                    "image": conf.get("Image", ""),
+                    "image": conf.get("Image") or c.get("ImageName") or "",
                     "restartPolicy": restart_policy,
                     "memoryMb": int(memory_bytes // (1024 * 1024)),
                     "cpus": round(nano_cpus / 1e9, 2) if nano_cpus else 0,
@@ -926,14 +973,23 @@ class VmApiHandler(BaseHTTPRequestHandler):
                 return
             try:
                 # Blocks until every component is up or one has failed (the
-                # script waits up to 180 s), so a 200 means the desktop works.
+                # script waits up to 420 s), so a 200 means the desktop works.
                 rc, result, err = _run_desktop_cmd(["start", resolution, wm], DESKTOP_START_TIMEOUT)
             except subprocess.TimeoutExpired:
+                timeout_msg = f"The desktop did not start within {DESKTOP_START_TIMEOUT} s. See the desktop log."
                 try:
-                    _run_desktop_cmd(["stop"], 60)
+                    _run_desktop_cmd(["stop", "--keep-error"], 45)
                 except Exception:
                     pass
-                self._send_error(504, f"The desktop did not start within {DESKTOP_START_TIMEOUT} s. See the desktop log.")
+                try:
+                    os.makedirs(DESKTOP_STATE_DIR, exist_ok=True)
+                    with open(os.path.join(DESKTOP_STATE_DIR, "phase"), "w") as f:
+                        f.write("failed\n")
+                    with open(os.path.join(DESKTOP_STATE_DIR, "error"), "w") as f:
+                        f.write(timeout_msg + "\n")
+                except OSError:
+                    pass
+                self._send_error(504, timeout_msg)
                 return
             except Exception as e:
                 self._send_error(500, f"Desktop start failed: {e}")
@@ -1001,7 +1057,7 @@ class VmApiHandler(BaseHTTPRequestHandler):
                 self._send_error(400, "Unknown app: use terminal, files, editor or calculator")
                 return
             try:
-                rc, result, err = _run_desktop_cmd(["app", app], 20)
+                rc, result, err = _run_desktop_cmd(["app", app], 35)
             except Exception as e:
                 self._send_error(500, f"Desktop app launch failed: {e}")
                 return
@@ -1124,9 +1180,15 @@ class VmApiHandler(BaseHTTPRequestHandler):
             if not self._require_name(name):
                 return
             if _engine_cli() != "docker":
-                _run_engine_cmd(["stop", name], timeout=60)
+                rc, out, err = _run_engine_cmd(["stop", name], timeout=60)
+                if rc != 0:
+                    self._send_error(500, f"Failed to stop: {(err or out).strip()[:300]}")
+                    return
             else:
-                _docker_socket_request("POST", f"/containers/{_q(name)}/stop")
+                code, _ = _docker_socket_request("POST", f"/containers/{_q(name)}/stop", timeout=30.0)
+                if code not in (200, 204, 304):
+                    self._send_error(500, f"Failed to stop container (status {code})")
+                    return
             self._send_json(200, {"status": "stopped", "name": name})
             return
 
@@ -1226,7 +1288,7 @@ class VmApiHandler(BaseHTTPRequestHandler):
                     self._send_error(500, f"Failed to restart: {err or out}")
                     return
             else:
-                code, _ = _docker_socket_request("POST", f"/containers/{_q(name)}/restart")
+                code, _ = _docker_socket_request("POST", f"/containers/{_q(name)}/restart", timeout=30.0)
                 if code not in (200, 204):
                     self._send_error(500, f"Failed to restart container (status {code})")
                     return
@@ -1262,18 +1324,22 @@ class VmApiHandler(BaseHTTPRequestHandler):
                 return
             cmd = [_engine_cli(), "update"]
             restart_policy = data.get("restartPolicy")
-            if restart_policy:
+            if restart_policy and (_engine_cli() == "docker" or str(restart_policy) != "unless-stopped"):
                 cmd += ["--restart", str(restart_policy)]
             memory_mb = data.get("memoryMb")
-            if memory_mb:
+            if memory_mb is not None:
                 try:
-                    cmd += ["--memory", f"{int(memory_mb)}m"]
+                    mb_val = int(memory_mb)
+                    if mb_val >= 0:
+                        cmd += ["--memory", f"{mb_val}m"]
                 except (TypeError, ValueError):
                     pass
             cpus = data.get("cpus")
-            if cpus:
+            if cpus is not None:
                 try:
-                    cmd += ["--cpus", str(float(cpus))]
+                    cpu_val = float(cpus)
+                    if cpu_val >= 0:
+                        cmd += ["--cpus", str(cpu_val)]
                 except (TypeError, ValueError):
                     pass
             cmd.append(name)

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:xterm/xterm.dart';
+import '../l10n/app_strings.dart';
 import '../services/vm_platform.dart';
 import '../theme.dart';
 import '../services/ssh_credentials.dart';
@@ -39,7 +40,7 @@ class _Tab {
     retryTimer?.cancel();
     _stdoutSub?.cancel();
     _stderrSub?.cancel();
-    session?.stdin.close();
+    session?.close();
     client?.close();
     controller.dispose();
   }
@@ -119,10 +120,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   void _disconnectAll() {
     for (final tab in _tabs) {
       tab.retryTimer?.cancel();
-      tab.session?.stdin.close();
-      tab.client?.close();
-      tab.session = null;
-      tab.client = null;
+      _dropConnection(tab);
       if (tab.connState != _ConnState.idle) {
         tab.terminal.write('\r\n[VM stopped — session closed]\r\n');
       }
@@ -172,6 +170,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   void _showClipboardMenu(TapDownDetails details, CellOffset offset) {
     final RenderBox overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox;
+    final s = context.read<LocaleController>().s;
     showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(
@@ -180,15 +179,15 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
       ),
       color: AppColors.surface,
       items: [
-        const PopupMenuItem(value: 'paste', child: Row(children: [
-          Icon(Icons.content_paste, size: 16, color: Colors.white70),
-          SizedBox(width: 10),
-          Text('Paste', style: TextStyle(color: Colors.white70)),
+        PopupMenuItem(value: 'paste', child: Row(children: [
+          const Icon(Icons.content_paste, size: 16, color: Colors.white70),
+          const SizedBox(width: 10),
+          Text(s.paste, style: const TextStyle(color: Colors.white70)),
         ])),
-        const PopupMenuItem(value: 'copy', child: Row(children: [
-          Icon(Icons.content_copy, size: 16, color: Colors.white70),
-          SizedBox(width: 10),
-          Text('Copy selection', style: TextStyle(color: Colors.white70)),
+        PopupMenuItem(value: 'copy', child: Row(children: [
+          const Icon(Icons.content_copy, size: 16, color: Colors.white70),
+          const SizedBox(width: 10),
+          Text(s.copySelection, style: const TextStyle(color: Colors.white70)),
         ])),
       ],
     ).then((v) {
@@ -248,6 +247,7 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   }
 
   Future<void> _connect(_Tab tab) async {
+    if (!mounted) return;
     if (tab.connState == _ConnState.connecting ||
         tab.connState == _ConnState.connected) return;
 
@@ -353,11 +353,8 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
     final tab = _active;
     tab.retryTimer?.cancel();
     tab.retryCount = 0;
-    tab.connState = _ConnState.idle;
-    tab.session?.stdin.close();
-    tab.client?.close();
-    tab.session = null;
-    tab.client = null;
+    _dropConnection(tab);
+    setState(() => tab.connState = _ConnState.idle);
     tab.terminal.write('\r\n--- Reconnecting ---\r\n');
     _connect(tab);
   }
@@ -367,27 +364,28 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
   @override
   Widget build(BuildContext context) {
     final vmStatus = context.watch<VmState>().status;
+    final s = context.l10n;
     final connected = _active.connState == _ConnState.connected;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Terminal'),
+        title: Text(s.navTerminal),
         actions: [
           _StatusChip(_active.connState),
           const SizedBox(width: 4),
           IconButton(
             icon: const Icon(Icons.content_copy, size: 20),
-            tooltip: 'Copy selection',
+            tooltip: s.copySelection,
             onPressed: connected ? _copySelection : null,
           ),
           IconButton(
             icon: const Icon(Icons.content_paste, size: 20),
-            tooltip: 'Paste',
+            tooltip: s.paste,
             onPressed: connected ? _paste : null,
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: 'Reconnect',
+            tooltip: s.reconnect,
             onPressed: vmStatus == 'running' ? _reconnect : null,
           ),
           const SizedBox(width: 4),
@@ -407,28 +405,28 @@ class _TerminalScreenState extends State<TerminalScreen> with WidgetsBindingObse
             _Banner(
               icon: Icons.warning_amber,
               color: AppColors.warning,
-              message: 'VM is not running. Start it from the Home tab.',
+              message: s.vmNotRunningBanner,
             )
           else if (_active.connState == _ConnState.idle)
             _Banner(
               icon: Icons.info_outline,
               color: AppColors.primary,
-              message: 'Not connected.',
+              message: s.disconnected,
               action: TextButton(
                 onPressed: () => _connect(_active),
-                child: const Text('Connect',
-                    style: TextStyle(color: Colors.white)),
+                child: Text(s.connect,
+                    style: const TextStyle(color: Colors.white)),
               ),
             ),
           Expanded(
             child: IndexedStack(
               index: _activeIdx,
               children: [
-                for (final tab in _tabs)
+                for (var i = 0; i < _tabs.length; i++)
                   TerminalView(
-                    tab.terminal,
-                    controller: tab.controller,
-                    autofocus: true,
+                    _tabs[i].terminal,
+                    controller: _tabs[i].controller,
+                    autofocus: i == _activeIdx,
                     backgroundOpacity: 1,
                     theme: _kTermTheme,
                     onSecondaryTapDown: _showClipboardMenu,
@@ -564,10 +562,11 @@ class _StatusChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final s = context.l10n;
     final (label, color) = switch (state) {
-      _ConnState.connected  => ('Connected', AppColors.secondary),
-      _ConnState.connecting => ('Connecting...', AppColors.warning),
-      _ConnState.idle       => ('Disconnected', Colors.white38),
+      _ConnState.connected  => (s.connected, AppColors.secondary),
+      _ConnState.connecting => (s.connecting, AppColors.warning),
+      _ConnState.idle       => (s.disconnected, Colors.white38),
     };
     return Chip(
       label: Text(label, style: TextStyle(color: color, fontSize: 11)),

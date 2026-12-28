@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../l10n/app_strings.dart';
 import '../models/marketplace_item.dart';
 import '../services/marketplace_service.dart';
 import '../services/port_forward_planner.dart';
@@ -82,7 +83,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       final Map<String, Map<String, dynamic>> runningByImage = {};
       for (final c in containers) {
         final status = (c['status'] as String? ?? '').toLowerCase();
-        if (status.contains('up')) {
+        if (status.contains('up') || status == 'running' || status.startsWith('running ')) {
           final image = (c['image'] as String? ?? '').toLowerCase();
           runningByImage[image] = c;
           // Also match without registry/tag (e.g. nginx for nginx:alpine)
@@ -247,32 +248,39 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     final isVmHealthy = vmState.isHealthy;
     final filtered = _filteredItems;
 
+    final s = context.l10n;
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
-        title: const Text(
-          'Marketplace & Recipes',
-          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 19),
+        title: Text(
+          s.navMarketplace,
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 19),
         ),
         centerTitle: false,
         actions: [
           IconButton(
             icon: const Icon(Icons.add_circle_outline),
-            tooltip: 'Add / Import Recipe',
+            tooltip: s.addImportRecipe,
             onPressed: () => _showAddRecipeDialog(),
           ),
           IconButton(
             icon: const Icon(Icons.sync),
-            tooltip: 'Sync Community Recipes (AI2TH/linxr-marketplace)',
+            tooltip: s.syncCommunityRecipes,
             onPressed: () async {
               await _loadData(refreshRemote: true);
               if (mounted) {
+                final rej = MarketplaceService.lastCatalogRejection;
+                final err = MarketplaceService.lastSyncError;
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Marketplace synced with AI2TH/linxr-marketplace!'),
-                    backgroundColor: AppColors.secondary,
+                  SnackBar(
+                    content: Text(
+                      rej ?? (err != null
+                          ? 'Sync failed (using cached/built-in recipes): $err'
+                          : 'Marketplace synced with AI2TH/linxr-marketplace!'),
+                    ),
+                    backgroundColor: (rej != null || err != null) ? AppColors.warning : AppColors.secondary,
                     behavior: SnackBarBehavior.floating,
-                    duration: Duration(seconds: 2),
+                    duration: const Duration(seconds: 3),
                   ),
                 );
               }
@@ -401,7 +409,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             controller: _searchController,
             style: const TextStyle(color: Colors.white, fontSize: 14),
             decoration: InputDecoration(
-              hintText: 'Search templates, k8s, AI, databases, web...',
+              hintText: context.l10n.searchRecipesHint,
               hintStyle: TextStyle(color: Colors.white.withOpacity(0.35), fontSize: 13),
               prefixIcon: Icon(Icons.search, color: Colors.white.withOpacity(0.4), size: 20),
               suffixIcon: _searchController.text.isNotEmpty
@@ -543,7 +551,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
             ElevatedButton.icon(
               onPressed: () => _showAddRecipeDialog(),
               icon: const Icon(Icons.add, size: 18),
-              label: const Text('Create Custom Recipe'),
+              label: Text(context.l10n.createCustomRecipe),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppColors.primary,
                 foregroundColor: Colors.white,
@@ -774,7 +782,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         OutlinedButton.icon(
                           onPressed: () => _openWebUrl(webUrl),
                           icon: const Icon(Icons.open_in_browser, size: 14),
-                          label: const Text('Open UI'),
+                          label: Text(context.l10n.openUi),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.secondary,
                             side: BorderSide(color: AppColors.secondary.withOpacity(0.5)),
@@ -787,7 +795,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
                       ElevatedButton(
                         onPressed: isDeploying
-                            ? () => _startDeploymentWithProgressModal(item)
+                            ? null
                             : () => _showItemDetailsSheet(
                                   item,
                                   isRunning,
@@ -819,7 +827,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                               ),
                               const SizedBox(width: 6),
-                              const Text('Working...', style: TextStyle(fontSize: 12)),
+                              Text(context.l10n.working, style: const TextStyle(fontSize: 12)),
                             ] else ...[
                               Icon(
                                 isRunning
@@ -832,10 +840,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               const SizedBox(width: 4),
                               Text(
                                 isRunning
-                                    ? 'Manage'
+                                    ? context.l10n.manage
                                     : isDocker
-                                        ? 'Deploy'
-                                        : 'Run Script',
+                                        ? context.l10n.deploy
+                                        : context.l10n.launch,
                                 style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                               ),
                             ],
@@ -951,13 +959,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         ),
                         IconButton(
                           icon: const Icon(Icons.ios_share, color: Colors.white70),
-                          tooltip: 'Export recipe as JSON',
+                          tooltip: context.read<LocaleController>().s.exportRecipeJson,
                           onPressed: () => _exportRecipe(item, sheetCtx),
                         ),
                         if (item.isCustom)
                           IconButton(
                             icon: const Icon(Icons.delete_outline, color: AppColors.danger),
-                            tooltip: 'Delete custom recipe',
+                            tooltip: context.read<LocaleController>().s.deleteCustomRecipe,
                             onPressed: () async {
                               await MarketplaceService.deleteCustomItem(item.id);
                               Navigator.pop(sheetCtx);
@@ -1034,7 +1042,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                     child: ElevatedButton.icon(
                                       onPressed: () => _openWebUrl(item.webUrl!),
                                       icon: const Icon(Icons.open_in_browser, size: 16),
-                                      label: const Text('Open Web UI'),
+                                      label: Text(context.read<LocaleController>().s.openWebUi),
                                       style: ElevatedButton.styleFrom(
                                         backgroundColor: AppColors.secondary,
                                         foregroundColor: Colors.black,
@@ -1051,7 +1059,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                   child: OutlinedButton.icon(
                                     onPressed: () => _showContainerLogs(runningInfo['name'] as String),
                                     icon: const Icon(Icons.text_snippet_outlined, size: 16),
-                                    label: const Text('Logs'),
+                                    label: Text(context.read<LocaleController>().s.logs),
                                     style: OutlinedButton.styleFrom(
                                       foregroundColor: Colors.white,
                                       side: BorderSide(color: Colors.white.withOpacity(0.2)),
@@ -1065,7 +1073,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 const SizedBox(width: 8),
                                 IconButton(
                                   icon: const Icon(Icons.stop_circle_outlined, color: AppColors.danger),
-                                  tooltip: 'Stop Container',
+                                  tooltip: context.read<LocaleController>().s.stopContainer,
                                   onPressed: () async {
                                     final name = runningInfo['name'] as String;
                                     await MarketplaceService.stopContainer(name);
@@ -1203,7 +1211,9 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(() {
+      Future.delayed(const Duration(milliseconds: 400), nameController.dispose);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1319,25 +1329,25 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     MarketplaceItem item, {
     String? customName,
   }) async {
+    if (_inProgressItemIds.contains(item.id)) return;
     if (!await _reviewScriptBeforeFirstRun(item)) return;
     if (!mounted) return;
     setState(() => _inProgressItemIds.add(item.id));
 
-    showDialog<bool>(
+    await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dlgCtx) => _LiveDeploymentDialog(
+      builder: (_) => _LiveDeploymentDialog(
         item: item,
         customName: customName,
-        onDone: () {},
+        onFinished: (bool deployed) {
+          if (!mounted) return;
+          setState(() => _inProgressItemIds.remove(item.id));
+          _loadData();
+          if (deployed) _offerPortForwards(item);
+        },
       ),
-    ).then((deployed) {
-      if (mounted) {
-        setState(() => _inProgressItemIds.remove(item.id));
-        _loadData();
-        if (deployed == true) _offerPortForwards(item);
-      }
-    });
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1666,27 +1676,40 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                           onPressed: () async {
                             try {
                               if (activeTab == 0) {
-                                if (nameController.text.trim().isEmpty) return;
+                                final recipeName = nameController.text.trim();
+                                final targetVal = targetController.text.trim();
+                                if (recipeName.isEmpty) {
+                                  throw const FormatException('Recipe name is required');
+                                }
+                                if (targetVal.isEmpty) {
+                                  throw FormatException(recipeType == RecipeType.docker
+                                      ? 'Docker image is required'
+                                      : 'Shell script is required');
+                                }
                                 List<Map<String, dynamic>> ports = [];
-                                if (portsController.text.trim().isNotEmpty) {
-                                  final pParts = portsController.text.trim().split(':');
-                                  if (pParts.length == 2) {
-                                    ports = [
-                                      {'host': int.tryParse(pParts[0]) ?? 8080, 'container': int.tryParse(pParts[1]) ?? 80}
-                                    ];
+                                final portsText = portsController.text.trim();
+                                if (portsText.isNotEmpty) {
+                                  final pParts = portsText.split(':');
+                                  final hostP = pParts.length == 2 ? int.tryParse(pParts[0].trim()) : null;
+                                  final contP = pParts.length == 2 ? int.tryParse(pParts[1].trim()) : null;
+                                  if (hostP == null || contP == null || hostP < 1 || hostP > 65535 || contP < 1 || contP > 65535) {
+                                    throw const FormatException('Port mapping must be host:container (1-65535)');
                                   }
+                                  ports = [
+                                    {'host': hostP, 'container': contP}
+                                  ];
                                 }
 
                                 final item = MarketplaceItem(
                                   id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
-                                  name: nameController.text.trim(),
+                                  name: recipeName,
                                   category: categoryController.text.trim().isEmpty
                                       ? 'Community'
                                       : categoryController.text.trim(),
                                   type: recipeType,
                                   description: descController.text.trim(),
-                                  image: recipeType == RecipeType.docker ? targetController.text.trim() : null,
-                                  script: recipeType == RecipeType.script ? targetController.text.trim() : null,
+                                  image: recipeType == RecipeType.docker ? targetVal : null,
+                                  script: recipeType == RecipeType.script ? targetVal : null,
                                   ports: ports,
                                   isCustom: true,
                                 );
@@ -1695,12 +1718,20 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                 final item = MarketplaceService.importRecipeFromJson(jsonController.text.trim());
                                 await MarketplaceService.saveCustomItem(item);
                               }
-                              Navigator.pop(sheetCtx);
-                              _loadData();
+                              if (sheetCtx.mounted) Navigator.pop(sheetCtx);
+                              if (mounted) _loadData();
                             } catch (e) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Error saving recipe: $e')),
-                              );
+                              if (sheetCtx.mounted) {
+                                Navigator.pop(sheetCtx);
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(this.context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Error saving recipe: $e'),
+                                    backgroundColor: AppColors.danger,
+                                  ),
+                                );
+                              }
                             }
                           },
                           style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
@@ -1715,7 +1746,16 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           ),
         ),
       ),
-    );
+    ).whenComplete(() {
+      Future.delayed(const Duration(milliseconds: 400), () {
+        nameController.dispose();
+        descController.dispose();
+        categoryController.dispose();
+        targetController.dispose();
+        portsController.dispose();
+        jsonController.dispose();
+      });
+    });
   }
 
   Widget _buildField(TextEditingController ctrl, String label, String hint) {
@@ -1743,12 +1783,12 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 class _LiveDeploymentDialog extends StatefulWidget {
   final MarketplaceItem item;
   final String? customName;
-  final VoidCallback onDone;
+  final void Function(bool success) onFinished;
 
   const _LiveDeploymentDialog({
     required this.item,
     this.customName,
-    required this.onDone,
+    required this.onFinished,
   });
 
   @override
@@ -1760,6 +1800,13 @@ class _LiveDeploymentDialogState extends State<_LiveDeploymentDialog> {
   String _stepMessage = 'Verifying VM state and Docker engine...';
   String _errorMessage = '';
   String _detailedOutput = '';
+  bool _reportedFinish = false;
+
+  void _reportFinish(bool success) {
+    if (_reportedFinish) return;
+    _reportedFinish = true;
+    widget.onFinished(success);
+  }
 
   @override
   void initState() {
@@ -1768,12 +1815,15 @@ class _LiveDeploymentDialogState extends State<_LiveDeploymentDialog> {
   }
 
   Future<void> _executeDeployment() async {
-    setState(() {
-      _currentStep = 0;
-      _stepMessage = 'Connecting to VM API server...';
-      _errorMessage = '';
-      _detailedOutput = '';
-    });
+    _reportedFinish = false;
+    if (mounted) {
+      setState(() {
+        _currentStep = 0;
+        _stepMessage = 'Connecting to VM API server...';
+        _errorMessage = '';
+        _detailedOutput = '';
+      });
+    }
 
     try {
       // Step 0: Ensure VM is alive
@@ -1783,19 +1833,22 @@ class _LiveDeploymentDialogState extends State<_LiveDeploymentDialog> {
       }
 
       // Check if VM daemon/API is healthy, polling up to 15 seconds if it's still booting
-      setState(() {
-        _stepMessage = 'Checking Docker daemon & VM runtime readiness...';
-      });
+      if (mounted) {
+        setState(() {
+          _stepMessage = 'Checking Docker daemon & VM runtime readiness...';
+        });
+      }
 
       bool ready = await VmPlatform.checkHealth();
       int waitSeconds = 0;
       while (!ready && waitSeconds < 15) {
         await Future.delayed(const Duration(seconds: 1));
         waitSeconds++;
-        if (!mounted) return;
-        setState(() {
-          _stepMessage = 'VM services starting up (${waitSeconds}s/15s)...';
-        });
+        if (mounted) {
+          setState(() {
+            _stepMessage = 'VM services starting up (${waitSeconds}s/15s)...';
+          });
+        }
         ready = await VmPlatform.checkHealth();
       }
 
@@ -1808,24 +1861,29 @@ class _LiveDeploymentDialogState extends State<_LiveDeploymentDialog> {
       // Step 1: Execute deployment
       final bool isHeavyImage = (widget.item.image?.contains('ollama/ollama') ?? false) ||
           (widget.item.image?.contains('code-server') ?? false);
-      setState(() {
-        _currentStep = 1;
-        _stepMessage = widget.item.isDocker
-            ? (isHeavyImage
-                ? 'Pulling "${widget.item.image}" (approx. 2.7 GB)...\nThis can take 15–30+ minutes in emulated QEMU.\nTap "Background" to let it run while using the app.'
-                : 'Pulling "${widget.item.image}" & initializing container...\n(May take 30-90s on first download)')
-            : 'Executing recipe script inside VM...';
-      });
+      if (mounted) {
+        setState(() {
+          _currentStep = 1;
+          _stepMessage = widget.item.isDocker
+              ? (isHeavyImage
+                  ? 'Pulling "${widget.item.image}" (approx. 2.7 GB)...\nThis can take 15–30+ minutes in emulated QEMU.\nTap "Background" to let it run while using the app.'
+                  : 'Pulling "${widget.item.image}" & initializing container...\n(May take 30-90s on first download)')
+              : 'Executing recipe script inside VM...';
+        });
+      }
 
       if (widget.item.isDocker) {
         await MarketplaceService.deployDocker(
           widget.item,
           customName: widget.customName,
         );
-        setState(() {
-          _currentStep = 2;
-          _stepMessage = 'Container deployed successfully!';
-        });
+        if (mounted) {
+          setState(() {
+            _currentStep = 2;
+            _stepMessage = 'Container deployed successfully!';
+          });
+        }
+        _reportFinish(true);
       } else {
         final res = await MarketplaceService.executeScript(widget.item.script ?? '');
         final stdout = res['stdout'] as String? ?? '';
@@ -1841,23 +1899,27 @@ class _LiveDeploymentDialogState extends State<_LiveDeploymentDialog> {
           throw Exception('Script failed with exit code $exitCode:\n$out');
         }
 
-        setState(() {
-          _currentStep = 2;
-          _stepMessage = 'Script executed successfully!';
-          _detailedOutput = out;
-        });
+        if (mounted) {
+          setState(() {
+            _currentStep = 2;
+            _stepMessage = 'Script executed successfully!';
+            _detailedOutput = out;
+          });
+        }
+        _reportFinish(true);
       }
     } catch (e) {
       if (widget.item.isDocker) {
         try {
           final containers = await VmPlatform.listContainers();
+          final targetName = (widget.customName ?? '').trim().isNotEmpty
+              ? widget.customName!.trim().toLowerCase()
+              : widget.item.id.toLowerCase();
           final running = containers.any((c) {
             final name = (c['name'] as String? ?? '').toLowerCase();
-            final image = (c['image'] as String? ?? '').toLowerCase();
-            final targetName = (widget.customName ?? widget.item.id).toLowerCase();
-            final targetImage = (widget.item.image ?? widget.item.id).toLowerCase();
-            final isUp = (c['status'] as String? ?? '').toLowerCase().contains('up');
-            return isUp && (name.contains(targetName) || image.contains(targetImage));
+            final s = (c['status'] as String? ?? '').toLowerCase();
+            final isUp = s.contains('up') || s == 'running' || s.startsWith('running ');
+            return isUp && (name == targetName || name.startsWith('${targetName}_'));
           });
           if (running) {
             if (mounted) {
@@ -1866,10 +1928,12 @@ class _LiveDeploymentDialogState extends State<_LiveDeploymentDialog> {
                 _stepMessage = 'Container deployed and running successfully!';
               });
             }
+            _reportFinish(true);
             return;
           }
         } catch (_) {}
       }
+      _reportFinish(false);
 
       String msg = '';
       if (e is PlatformException) {

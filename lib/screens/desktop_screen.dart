@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../l10n/app_strings.dart';
 import '../services/desktop_service.dart';
 import '../services/vm_platform.dart';
 import '../theme.dart';
@@ -279,58 +280,80 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
   }
 
   Future<void> _showLog() async {
-    String text = 'Loading...';
-    var loading = false;
+    String text = '';
+    bool loading = true;
+    bool initialized = false;
+    int requestGen = 0;
+
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
         return StatefulBuilder(builder: (ctx, setDialogState) {
           Future<void> load() async {
-            if (loading) return;
-            loading = true;
+            final myGen = ++requestGen;
+            if (!loading && ctx.mounted) {
+              setDialogState(() => loading = true);
+            }
             String result;
             try {
-              result = await DesktopService.getLog(name: 'all', lines: 300);
+              result = await DesktopService.getLog(name: 'all', lines: 300)
+                  .timeout(const Duration(seconds: 15));
             } catch (e) {
               result = 'Could not read the desktop log: ${_errorText(e)}';
             }
-            loading = false;
-            if (ctx.mounted) setDialogState(() => text = result);
+            if (myGen != requestGen || !ctx.mounted) return;
+            setDialogState(() {
+              loading = false;
+              text = result;
+            });
           }
 
-          if (text == 'Loading...' && !loading) load();
+          if (!initialized) {
+            initialized = true;
+            WidgetsBinding.instance.addPostFrameCallback((_) => load());
+          }
           return AlertDialog(
             backgroundColor: AppColors.surface,
             title: const Text('Virtual Desktop log', style: TextStyle(color: Colors.white, fontSize: 16)),
             content: SizedBox(
               width: double.maxFinite,
               height: MediaQuery.of(ctx).size.height * 0.6,
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  text,
-                  style: const TextStyle(color: Colors.white70, fontSize: 11, fontFamily: 'monospace'),
-                ),
-              ),
+              child: loading && text.isEmpty
+                  ? const Center(child: CircularProgressIndicator())
+                  : SingleChildScrollView(
+                      child: SelectableText(
+                        text,
+                        style: const TextStyle(color: Colors.white70, fontSize: 11, fontFamily: 'monospace'),
+                      ),
+                    ),
             ),
             actions: [
               TextButton(
-                onPressed: () {
-                  Clipboard.setData(ClipboardData(text: text));
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Desktop log copied'), duration: Duration(seconds: 2)),
-                  );
-                },
+                onPressed: text.isEmpty
+                    ? null
+                    : () {
+                        Clipboard.setData(ClipboardData(text: text));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Desktop log copied'), duration: Duration(seconds: 2)),
+                        );
+                      },
                 child: const Text('Copy'),
               ),
               TextButton(
-                onPressed: () {
-                  setDialogState(() => text = 'Loading...');
-                },
-                child: const Text('Refresh'),
+                onPressed: loading
+                    ? null
+                    : () {
+                        setDialogState(() {
+                          loading = true;
+                          text = '';
+                        });
+                        load();
+                      },
+                child: Text(context.l10n.refresh),
               ),
               TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('Close'),
+                child: Text(context.l10n.close),
               ),
             ],
           );
@@ -350,6 +373,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
   }
 
   Widget _buildErrorCard({required String message, required bool isWarning}) {
+    final s = context.l10n;
     final color = isWarning ? AppColors.warning : AppColors.danger;
     return Container(
       padding: const EdgeInsets.all(14),
@@ -380,13 +404,13 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
             children: [
               TextButton.icon(
                 icon: const Icon(Icons.article_outlined, size: 16),
-                label: const Text('View desktop log'),
+                label: Text(s.viewDesktopLog),
                 onPressed: _showLog,
               ),
               if (_lastError != null)
                 TextButton(
                   onPressed: () => setState(() => _lastError = null),
-                  child: const Text('Dismiss'),
+                  child: Text(s.dismiss),
                 ),
             ],
           ),
@@ -422,19 +446,20 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
       WidgetsBinding.instance.addPostFrameCallback((_) => _adoptStatusSelection());
     }
 
+    final s = context.l10n;
     return Scaffold(
       appBar: AppBar(
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.desktop_windows, size: 22, color: AppColors.primary),
-            SizedBox(width: 8),
-            Text('Virtual Desktop (GUI)'),
+            const Icon(Icons.desktop_windows, size: 22, color: AppColors.primary),
+            const SizedBox(width: 8),
+            Text(s.virtualDesktop),
           ],
         ),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh Status',
+            tooltip: s.refreshStatus,
             onPressed: isVmRunning
                 ? () => vm.refreshDesktopStatus(force: true)
                 : null,
@@ -442,7 +467,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
           if (isDesktopRunning)
             IconButton(
               icon: const Icon(Icons.open_in_new),
-              tooltip: 'Open in External Browser',
+              tooltip: s.openExternalBrowser,
               onPressed: () => _openViewer(external: true),
             ),
         ],
@@ -514,6 +539,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     required String currentWm,
     required String desktopState,
   }) {
+    final s = context.l10n;
     Color statusColor;
     String statusTitle;
     String statusSubtitle;
@@ -521,27 +547,27 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
 
     if (!isVmRunning) {
       statusColor = Colors.white38;
-      statusTitle = 'VM Stopped';
-      statusSubtitle = 'Start Alpine Linux VM to enable the Virtual Desktop.';
+      statusTitle = s.statusStopped;
+      statusSubtitle = s.startVmForGui;
       statusIcon = Icons.power_settings_new;
     } else if (isDesktopRunning) {
       statusColor = desktopState == 'degraded' ? AppColors.warning : AppColors.secondary;
-      statusTitle = desktopState == 'degraded' ? 'Virtual Desktop Degraded' : 'Virtual Desktop Active';
+      statusTitle = desktopState == 'degraded' ? 'Virtual Desktop Degraded' : s.desktopRunning;
       statusSubtitle = '$currentRes · ${currentWm.toUpperCase()} · Port 6080';
       statusIcon = Icons.check_circle;
     } else if (desktopState == 'starting' || desktopState == 'degraded') {
       statusColor = AppColors.warning;
-      statusTitle = desktopState == 'starting' ? 'Desktop Starting' : 'Desktop Recovering';
+      statusTitle = desktopState == 'starting' ? s.desktopStarting : 'Desktop Recovering';
       statusSubtitle = 'Waiting for every component to come up...';
       statusIcon = Icons.hourglass_top;
     } else if (isSelectedWmInstalled) {
       statusColor = AppColors.warning;
-      statusTitle = 'Desktop Stopped';
-      statusSubtitle = 'Packages ready. Tap Start to boot your GUI.';
+      statusTitle = s.desktopStopped;
+      statusSubtitle = s.packagesReady;
       statusIcon = Icons.desktop_access_disabled;
     } else {
       statusColor = Colors.blueAccent;
-      statusTitle = 'Ready to Install';
+      statusTitle = s.readyToInstall;
       statusSubtitle = 'One-click install ${selectedWm.toUpperCase()} desktop.';
       statusIcon = Icons.download;
     }
@@ -632,9 +658,9 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
             if (isDesktopRunning) ...[
               ElevatedButton.icon(
                 icon: const Icon(Icons.touch_app, size: 20),
-                label: const Text(
-                  '🚀 Launch Virtual Desktop (In-App)',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                label: Text(
+                  s.openDesktopViewer,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
@@ -652,7 +678,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                   Expanded(
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.open_in_browser, size: 18),
-                      label: const Text('External Browser'),
+                      label: Text(s.externalBrowser),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: Colors.white70,
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -668,7 +694,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                   Expanded(
                     child: OutlinedButton.icon(
                       icon: const Icon(Icons.stop_circle_outlined, size: 18, color: AppColors.danger),
-                      label: const Text('Stop Desktop', style: TextStyle(color: AppColors.danger)),
+                      label: Text(s.stopDesktop, style: const TextStyle(color: AppColors.danger)),
                       style: OutlinedButton.styleFrom(
                         padding: const EdgeInsets.symmetric(vertical: 12),
                         side: BorderSide(color: AppColors.danger.withOpacity(0.4)),
@@ -688,7 +714,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                   size: 22,
                 ),
                 label: Text(
-                  isSelectedWmInstalled ? 'Start Virtual Desktop' : 'Install & Start Desktop',
+                  isSelectedWmInstalled ? s.startVirtualDesktop : s.installAndStartDesktop,
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
                 ),
                 style: ElevatedButton.styleFrom(
@@ -715,6 +741,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     required bool isSelectedWmInstalled,
     required String currentWm,
   }) {
+    final s = context.l10n;
     return Card(
       color: AppColors.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
@@ -723,16 +750,18 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.tune, size: 20, color: AppColors.primary),
-                SizedBox(width: 8),
-                Text(
-                  'Display & Environment Settings',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
+                const Icon(Icons.tune, size: 20, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.displayEnvSettings,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
@@ -740,9 +769,9 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
             const SizedBox(height: 16),
 
             // Resolution Selector
-            const Text(
-              'Canvas Resolution',
-              style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
+            Text(
+              s.canvasResolution,
+              style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
             Container(
@@ -784,14 +813,20 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
             const SizedBox(height: 16),
 
             // Window Manager Selector
-            const Text(
-              'Desktop Environment',
-              style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
+            Text(
+              s.desktopEnvironment,
+              style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 8),
             Row(
               children: DesktopService.windowManagers.map((wm) {
                 final isSelected = isDesktopRunning ? (currentWm == wm.value) : (_selectedWm == wm.value);
+                final wmLabel = wm.value == 'openbox'
+                    ? s.lightweightTitle
+                    : (wm.value == 'xfce4' ? s.fullDesktopTitle : wm.label);
+                final wmDesc = wm.value == 'openbox'
+                    ? s.lightweightDesc
+                    : (wm.value == 'xfce4' ? s.fullDesktopDesc : wm.description);
                 return Expanded(
                   child: Padding(
                     padding: const EdgeInsets.only(right: 8),
@@ -819,7 +854,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                                 const SizedBox(width: 6),
                                 Expanded(
                                   child: Text(
-                                    wm.label,
+                                    wmLabel,
                                     style: TextStyle(
                                       color: isSelected ? Colors.white : Colors.white70,
                                       fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
@@ -833,7 +868,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              wm.description,
+                              wmDesc,
                               style: TextStyle(
                                 color: Colors.white.withOpacity(0.5),
                                 fontSize: 10,
@@ -873,11 +908,12 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
   }
 
   Widget _buildQuickAppsCard(BuildContext context) {
+    final s = context.l10n;
     final apps = [
-      {'id': 'terminal', 'label': 'Terminal', 'icon': Icons.terminal, 'color': AppColors.primary},
-      {'id': 'files', 'label': 'File Manager', 'icon': Icons.folder_open, 'color': Colors.amber},
-      {'id': 'editor', 'label': 'Text Editor', 'icon': Icons.edit_note, 'color': Colors.greenAccent},
-      {'id': 'calculator', 'label': 'Calculator', 'icon': Icons.calculate, 'color': Colors.purpleAccent},
+      {'id': 'terminal', 'label': s.appTerminal, 'icon': Icons.terminal, 'color': AppColors.primary},
+      {'id': 'files', 'label': s.appFiles, 'icon': Icons.folder_open, 'color': Colors.amber},
+      {'id': 'editor', 'label': s.appEditor, 'icon': Icons.edit_note, 'color': Colors.greenAccent},
+      {'id': 'calculator', 'label': s.appCalculator, 'icon': Icons.calculate, 'color': Colors.purpleAccent},
     ];
 
     return Card(
@@ -888,16 +924,18 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.apps, size: 20, color: AppColors.primary),
-                SizedBox(width: 8),
-                Text(
-                  'Launch GUI Apps in Desktop',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
+                const Icon(Icons.apps, size: 20, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.quickLaunchApps,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
@@ -947,6 +985,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     required bool isDesktopRunning,
     required int webPort,
   }) {
+    final s = context.l10n;
     final webUrl = DesktopService.buildViewerUri(port: webPort).toString();
     return Card(
       color: AppColors.surface,
@@ -956,32 +995,36 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(Icons.link, size: 20, color: AppColors.primary),
-                SizedBox(width: 8),
-                Text(
-                  'Connection & Access Endpoints',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
+                const Icon(Icons.link, size: 20, color: AppColors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    s.connectionEndpoints,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: 14),
             _buildConnectionRow(
-              label: 'Web noVNC URL',
+              label: s.webNovncUrl,
               value: webUrl,
               hint: 'In-app or Chrome browser view',
+              copyTooltip: s.copy,
               onCopy: () => _copyToClipboard(webUrl, 'Web URL'),
             ),
             const Divider(color: Colors.white10, height: 20),
             _buildConnectionRow(
-              label: 'Native VNC Server',
+              label: s.nativeVncServer,
               value: DesktopService.vncAddress,
               hint: 'Connect via bVNC, AVNC, RealVNC (no password)',
+              copyTooltip: s.copy,
               onCopy: () => _copyToClipboard(DesktopService.vncAddress, 'VNC Address'),
             ),
           ],
@@ -994,6 +1037,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     required String label,
     required String value,
     required String hint,
+    required String copyTooltip,
     required VoidCallback onCopy,
   }) {
     return Row(
@@ -1015,7 +1059,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
         ),
         IconButton(
           icon: const Icon(Icons.copy, size: 18, color: Colors.white54),
-          tooltip: 'Copy',
+          tooltip: copyTooltip,
           onPressed: onCopy,
         ),
       ],

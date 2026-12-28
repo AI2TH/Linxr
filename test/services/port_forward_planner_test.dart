@@ -42,6 +42,8 @@ void main() {
     final plans = PortForwardPlanner.plan(
       _recipe([
         {'host': 2222, 'container': 2222},
+        {'host': 6080, 'container': 6080},
+        {'host': 5900, 'container': 5900},
         {'host': 9100, 'container': 9100},
         {'host': 9100, 'container': 9101},
         {'host': 5060, 'container': 5060, 'protocol': 'udp'},
@@ -49,6 +51,8 @@ void main() {
       defaults,
     );
     expect(plans.map((p) => p.status), [
+      PortPlanStatus.reserved,
+      PortPlanStatus.reserved,
       PortPlanStatus.reserved,
       PortPlanStatus.add,
       PortPlanStatus.conflict,

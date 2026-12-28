@@ -218,7 +218,12 @@ class DesktopService {
   /// Opens the Virtual Desktop in external Chrome/browser for fullscreen usage.
   static Future<bool> launchDesktopExternal({String? customUrl, int port = defaultWebPort}) async {
     final uri = customUrl != null ? Uri.parse(customUrl) : buildViewerUri(port: port);
-    return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    try {
+      return await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (e) {
+      debugPrint('Failed to launch external Virtual Desktop URL: $e');
+      return false;
+    }
   }
 
   static Future<Map<String, dynamic>> getStatus() =>

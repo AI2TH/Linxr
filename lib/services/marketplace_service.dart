@@ -460,6 +460,9 @@ class MarketplaceService {
   /// Why the last fetched catalog was not used, if it was rejected.
   static String? lastCatalogRejection;
 
+  /// Network/HTTP error from the last refresh attempt, if any.
+  static String? lastSyncError;
+
   static Future<(int, List<int>)> _httpGet(HttpClient client, String url) async {
     final uri = Uri.parse('$url?t=${DateTime.now().millisecondsSinceEpoch}');
     final request = await client.getUrl(uri);
@@ -491,6 +494,7 @@ class MarketplaceService {
   static Future<List<MarketplaceItem>> getRemoteItems({bool forceRefresh = false}) async {
     final prefs = await SharedPreferences.getInstance();
     final requireSigned = prefs.getBool(requireSignedPrefKey) ?? false;
+    lastSyncError = null;
 
     if (forceRefresh) {
       final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
@@ -517,8 +521,14 @@ class MarketplaceService {
             return items;
           }
           debugPrint('Community catalog rejected: $lastCatalogRejection');
+          // Do not overwrite lastCatalogRejection by falling back to cache when
+          // the remote response itself failed verification.
+          return [];
+        } else {
+          lastSyncError = 'HTTP $status';
         }
       } catch (e) {
+        lastSyncError = e.toString();
         debugPrint('Remote marketplace fetch notice: $e (using offline fallback)');
       } finally {
         client.close(force: true);
@@ -680,9 +690,22 @@ class MarketplaceService {
   }
 
   static MarketplaceItem importRecipeFromJson(String jsonStr) {
-    final Map<String, dynamic> data =
-        Map<String, dynamic>.from(jsonDecode(jsonStr) as Map);
-    return MarketplaceItem.fromJson(data).copyWith(
+    final decoded = jsonDecode(jsonStr);
+    if (decoded is! Map) {
+      throw const FormatException('Recipe JSON must be an object');
+    }
+    final Map<String, dynamic> data = Map<String, dynamic>.from(decoded);
+    final item = MarketplaceItem.fromJson(data);
+    if (item.name.trim().isEmpty) {
+      throw const FormatException('Recipe "name" is required');
+    }
+    if (item.isDocker && (item.image == null || item.image!.trim().isEmpty)) {
+      throw const FormatException('Docker recipes require an "image"');
+    }
+    if (item.isScript && (item.script == null || item.script!.trim().isEmpty)) {
+      throw const FormatException('Script recipes require a "script"');
+    }
+    return item.copyWith(
       id: 'custom_${DateTime.now().millisecondsSinceEpoch}',
       isCustom: true,
     );

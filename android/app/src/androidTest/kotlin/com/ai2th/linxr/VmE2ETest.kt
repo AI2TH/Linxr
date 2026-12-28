@@ -130,26 +130,15 @@ class VmE2ETest {
             assertEquals("Shared file contents did not match", expectedContent, catOutput)
 
             // ─────────────────────────────────────────────────────────────────────
-            // 6. Verify dockerd and api_server.py are running automatically on start
+            // 6. Verify api_server.py is running and switch to Docker engine for test
             // ─────────────────────────────────────────────────────────────────────
-            Log.i(TAG, "Checking if dockerd and api_server are running...")
+            Log.i(TAG, "Checking if api_server.py is running...")
             val mountLog = exec(session, "cat /tmp/sdcard_mount.log 2>/dev/null").trim()
             Log.i(TAG, "/tmp/sdcard_mount.log contents:\n$mountLog")
             val lsBootstrap = exec(session, "ls -la /bootstrap 2>/dev/null").trim()
             Log.i(TAG, "ls -la /bootstrap contents:\n$lsBootstrap")
             val lsSdcard = exec(session, "ls -la /mnt/sdcard 2>/dev/null").trim()
             Log.i(TAG, "ls -la /mnt/sdcard contents:\n$lsSdcard")
-            val dockerdCheck = exec(session, "pgrep dockerd").trim()
-            Log.i(TAG, "dockerd pgrep PID: $dockerdCheck")
-            if (dockerdCheck.isEmpty()) {
-                val dockerdLog = exec(session, "cat /tmp/dockerd.log 2>/dev/null").trim()
-                Log.e(TAG, "GUEST /tmp/dockerd.log contents:\n$dockerdLog")
-                val dockerdLog2 = exec(session, "cat /var/log/dockerd.log 2>/dev/null").trim()
-                Log.e(TAG, "GUEST /var/log/dockerd.log contents:\n$dockerdLog2")
-                val dmesg = exec(session, "dmesg | tail -n 50").trim()
-                Log.e(TAG, "GUEST dmesg tail:\n$dmesg")
-            }
-            assertTrue("dockerd is not running", dockerdCheck.isNotEmpty())
 
             val apiServerCheck = exec(session, "pgrep -f api_server.py").trim()
             Log.i(TAG, "api_server pgrep PID: $apiServerCheck")
@@ -158,7 +147,7 @@ class VmE2ETest {
             // Test REST API health check endpoint from host using token
             val appPrefs = context.getSharedPreferences("vm_app_prefs", Context.MODE_PRIVATE)
             val token = appPrefs.getString("api_token", "") ?: ""
-            Log.i(TAG, "Querying guest FastAPI health check from host...")
+            Log.i(TAG, "Querying guest API /health check from host...")
             
             val request = Request.Builder()
                 .url("http://127.0.0.1:7081/health")
@@ -172,13 +161,13 @@ class VmE2ETest {
                 var response: okhttp3.Response? = null
                 try {
                     response = httpClient.newCall(request).execute()
-                    Log.i(TAG, "FastAPI /health response code: ${response.code}")
+                    Log.i(TAG, "API /health response code: ${response.code}")
                     if (response.isSuccessful) {
                         healthSuccess = true
                     }
                 } catch (e: Exception) {
                     lastException = e
-                    Log.d(TAG, "FastAPI health check failed: ${e.message}, retrying in 2s...")
+                    Log.d(TAG, "API health check failed: ${e.message}, retrying in 2s...")
                 } finally {
                     response?.close()
                 }
@@ -192,8 +181,23 @@ class VmE2ETest {
             if (!healthSuccess) {
                 Log.e(TAG, "REST API call failed: ${lastException?.message}")
                 printGuestDiagnostics(session)
-                throw lastException ?: AssertionError("FastAPI server health check failed")
+                throw lastException ?: AssertionError("API server health check failed")
             }
+
+            // Switch container engine from FastTrack to Docker daemon before Docker build test
+            vmManager.setContainerEngine("docker")
+
+            val dockerdCheck = exec(session, "pgrep dockerd").trim()
+            Log.i(TAG, "dockerd pgrep PID: $dockerdCheck")
+            if (dockerdCheck.isEmpty()) {
+                val dockerdLog = exec(session, "cat /tmp/dockerd.log 2>/dev/null").trim()
+                Log.e(TAG, "GUEST /tmp/dockerd.log contents:\n$dockerdLog")
+                val dockerdLog2 = exec(session, "cat /var/log/dockerd.log 2>/dev/null").trim()
+                Log.e(TAG, "GUEST /var/log/dockerd.log contents:\n$dockerdLog2")
+                val dmesg = exec(session, "dmesg | tail -n 50").trim()
+                Log.e(TAG, "GUEST dmesg tail:\n$dmesg")
+            }
+            assertTrue("dockerd is not running after switching to docker mode", dockerdCheck.isNotEmpty())
 
             Log.i(TAG, "Waiting for Docker daemon to be fully ready...")
             var dockerReady = false

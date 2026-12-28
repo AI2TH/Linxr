@@ -40,6 +40,17 @@ void main() {
     expect(imported.notes, original.notes);
   });
 
+  test('importRecipeFromJson rejects missing image or script', () {
+    expect(
+      () => MarketplaceService.importRecipeFromJson('{"name":"Bad","type":"docker"}'),
+      throwsA(isA<FormatException>()),
+    );
+    expect(
+      () => MarketplaceService.importRecipeFromJson('{"name":"Bad","type":"script"}'),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
   test('no built-in recipe collides with a host port reserved by Linxr', () {
     // SSH and the VM API are never available to recipes.
     const alwaysReserved = {2222, 7081};

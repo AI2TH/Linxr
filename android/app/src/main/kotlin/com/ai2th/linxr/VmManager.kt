@@ -445,8 +445,13 @@ class VmManager(private val context: Context) {
         val serialFile = File(vmDir, "serial.log")
         if (serialFile.exists()) {
             try {
-                val lines = serialFile.readLines()
-                val tail = if (lines.size > 200) lines.takeLast(200) else lines
+                val tail = ArrayDeque<String>(200)
+                serialFile.bufferedReader().useLines { lines ->
+                    for (line in lines) {
+                        if (tail.size >= 200) tail.removeFirst()
+                        tail.addLast(line)
+                    }
+                }
                 result.addAll(tail)
             } catch (e: Exception) {
                 // ignore concurrent read errors
@@ -475,7 +480,7 @@ class VmManager(private val context: Context) {
         Log.d(TAG, "stopVm()")
         releaseWakelock()
         try {
-            apiClient.vmExec("sync")
+            apiClient.vmExec("sync", shortTimeout = true)
         } catch (e: Exception) {
             Log.w(TAG, "Sync before stopVm failed or timed out: ${e.message}")
         }
@@ -654,7 +659,7 @@ class VmManager(private val context: Context) {
             cmd += listOf("-append",
                 "console=ttyAMA0 root=/dev/vda rootfstype=ext4 rootflags=ro,noatime,nodiratime " +
                 "hostname=linxr modules=virtio_blk,virtio_mmio,virtio_net,ext4 nowatchdog " +
-                "module.sig_enforce=0 cgroup_no_v1=all fastboot api_token=$token")
+                "module.sig_enforce=0 cgroup_no_v1=all fastboot")
         }
         return cmd
     }
@@ -790,7 +795,7 @@ class VmManager(private val context: Context) {
         return VM_DISK_SIZE_GB
     }
 
-    // 1 vCPU default for TCG emulation to eliminate multi-threaded TCG lock contention
+    // Half of available cores, clamped to [2, 4] for multi-threaded TCG emulation
     private fun dynamicVcpu(): Int = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
 
     // 25% of device total RAM in MB, clamped to [512, totalRam].

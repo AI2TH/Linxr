@@ -959,38 +959,44 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
               ],
             ),
             const SizedBox(height: 14),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
-              children: apps.map((app) {
-                return InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  onTap: () => _launchApp(app['id'] as String, app['label'] as String),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                    child: Column(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: (app['color'] as Color).withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(12),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceEvenly,
+                spacing: 6,
+                runSpacing: 8,
+                children: apps.map((app) {
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () => _launchApp(app['id'] as String, app['label'] as String),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: (app['color'] as Color).withOpacity(0.15),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              app['icon'] as IconData,
+                              color: app['color'] as Color,
+                              size: 26,
+                            ),
                           ),
-                          child: Icon(
-                            app['icon'] as IconData,
-                            color: app['color'] as Color,
-                            size: 26,
+                          const SizedBox(height: 6),
+                          Text(
+                            app['label'] as String,
+                            style: const TextStyle(color: Colors.white70, fontSize: 11),
                           ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          app['label'] as String,
-                          style: const TextStyle(color: Colors.white70, fontSize: 11),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              }).toList(),
+                  );
+                }).toList(),
+              ),
             ),
                       ],
         ),

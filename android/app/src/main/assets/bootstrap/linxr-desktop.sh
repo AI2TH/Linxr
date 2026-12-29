@@ -63,7 +63,7 @@ COMMON_PKGS="xvfb x11vnc novnc websockify dbus dbus-x11 font-dejavu font-misc-mi
 OPENBOX_PKGS="openbox tint2 xterm pcmanfm mousepad"
 XFCE_PKGS="xfce4 xfce4-terminal thunar mousepad xfce4-appfinder xfce4-screenshooter xfce4-taskmanager xfce4-whiskermenu-plugin adw-gtk3 ristretto xarchiver htop bash-completion epiphany font-noto gsettings-desktop-schemas xrdb"
 DEBIAN_ROOT="/var/lib/linxr/debian"
-DEBIAN_HOST_PKGS="debootstrap debian-archive-keyring xz tar curl bash"
+DEBIAN_HOST_PKGS="debootstrap debian-archive-keyring xz tar curl bash zstd"
 DEBIAN_APT_PKGS="xfce4 xfce4-whiskermenu-plugin xfce4-terminal thunar mousepad ristretto xarchiver xfce4-appfinder xfce4-taskmanager galculator gnome-themes-extra arc-theme adwaita-icon-theme dbus-x11 sudo curl wget htop ca-certificates epiphany-browser fonts-dejavu"
 
 mkdir -p "$STATE_DIR" "$LOG_DIR" 2>/dev/null
@@ -1491,24 +1491,20 @@ mount_debian() {
     [ -d "$DEBIAN_ROOT" ] || return 1
     mkdir -p "$DEBIAN_ROOT/proc" "$DEBIAN_ROOT/sys" "$DEBIAN_ROOT/dev" "$DEBIAN_ROOT/dev/pts" \
              "$DEBIAN_ROOT/dev/shm" "$DEBIAN_ROOT/tmp/.X11-unix" "$DEBIAN_ROOT/mnt/sdcard" \
-             "$DEBIAN_ROOT/run/linxr-desktop" "$DEBIAN_ROOT/var/run" "$DEBIAN_ROOT/etc/profile.d"
+             "$DEBIAN_ROOT/run/host" "$DEBIAN_ROOT/etc/profile.d"
     grep -q " $DEBIAN_ROOT/proc " /proc/mounts 2>/dev/null || mount -t proc proc "$DEBIAN_ROOT/proc"
     bind_once /sys "$DEBIAN_ROOT/sys"
     bind_once /dev "$DEBIAN_ROOT/dev"
     bind_once /dev/pts "$DEBIAN_ROOT/dev/pts"
     bind_once /tmp/.X11-unix "$DEBIAN_ROOT/tmp/.X11-unix"
-    bind_once "$STATE_DIR" "$DEBIAN_ROOT/run/linxr-desktop"
+    bind_once /run "$DEBIAN_ROOT/run/host"
     [ -d /mnt/sdcard ] && bind_once /mnt/sdcard "$DEBIAN_ROOT/mnt/sdcard" || true
-    if [ -S /var/run/docker.sock ]; then
-        : >"$DEBIAN_ROOT/var/run/docker.sock" 2>/dev/null || true
-        grep -q " $DEBIAN_ROOT/var/run/docker.sock " /proc/mounts 2>/dev/null || \
-            mount --bind /var/run/docker.sock "$DEBIAN_ROOT/var/run/docker.sock" 2>/dev/null || true
-    fi
     cp /etc/resolv.conf "$DEBIAN_ROOT/etc/resolv.conf" 2>/dev/null || true
     cat >"$DEBIAN_ROOT/etc/profile.d/linxr.sh" <<EOF
 export DISPLAY="$DISPLAY_NUM"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=$STATE_DIR/dbus.sock"
-export DOCKER_HOST="unix:///var/run/docker.sock"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock"
+export XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg"
+export DOCKER_HOST="unix:///run/host/docker.sock"
 EOF
 }
 
@@ -1528,12 +1524,13 @@ spawn_guest_gtk() {
                 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
                 HOME=/root \
                 DISPLAY="$DISPLAY_NUM" \
-                DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$STATE_DIR/dbus.sock}" \
-                XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
+                XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
+                XDG_DATA_DIRS="/usr/local/share:/usr/share" \
                 NO_AT_BRIDGE=1 \
                 GTK_A11Y=none \
                 QT_ACCESSIBILITY=0 \
-                DOCKER_HOST="unix:///var/run/docker.sock" \
+                DOCKER_HOST="unix:///run/host/docker.sock" \
                 chroot "$DEBIAN_ROOT" "$@"
         ) </dev/null >>"$LOG_DIR/$_name.log" 2>&1 &
         echo $! >"$STATE_DIR/$_name.pid"
@@ -2173,14 +2170,27 @@ launch_detached() {
         chmod 700 "$STATE_DIR/xdg" 2>/dev/null || true
         if [ "$_cur_wm" = "debian" ] && [ -d "$DEBIAN_ROOT" ]; then
             mount_debian 2>/dev/null || true
+            if have setsid; then
+                exec setsid env -i \
+                    PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                    HOME=/root \
+                    DISPLAY="$DISPLAY_NUM" \
+                    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
+                    XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
+                    XDG_DATA_DIRS="/usr/local/share:/usr/share" \
+                    NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
+                    DOCKER_HOST="unix:///run/host/docker.sock" \
+                    chroot "$DEBIAN_ROOT" "$@"
+            fi
             exec env -i \
                 PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
                 HOME=/root \
                 DISPLAY="$DISPLAY_NUM" \
-                DBUS_SESSION_BUS_ADDRESS="${_dbus:-unix:path=$STATE_DIR/dbus.sock}" \
-                XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
+                DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
+                XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
+                XDG_DATA_DIRS="/usr/local/share:/usr/share" \
                 NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
-                DOCKER_HOST="unix:///var/run/docker.sock" \
+                DOCKER_HOST="unix:///run/host/docker.sock" \
                 chroot "$DEBIAN_ROOT" "$@"
         fi
         cd /root 2>/dev/null || cd /

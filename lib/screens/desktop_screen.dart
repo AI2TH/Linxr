@@ -72,7 +72,14 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     if (!mounted || _isActionInProgress) return;
     final status = context.read<VmState>().desktopStatus;
     if (status['install_state'] != 'running') return;
-    setState(() => _isActionInProgress = true);
+    final installWm = status['install_wm']?.toString() ?? '';
+    setState(() {
+      _isActionInProgress = true;
+      if (DesktopService.windowManagers.any((w) => w.value == installWm)) {
+        _selectedWm = installWm;
+        _selectionFromStatus = true;
+      }
+    });
     try {
       await _followInstall();
     } finally {
@@ -155,36 +162,39 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
 
   Future<void> _startOrInstallDesktop() async {
     if (!_vmReady()) return;
+    final targetWm = _selectedWm;
+    final targetRes = _selectedResolution;
     final vm = context.read<VmState>();
     final status = vm.desktopStatus;
-    final isInstalled = switch (_selectedWm) {
+    final isInstalled = switch (targetWm) {
       'xfce4' => status['xfce_installed'] == true,
       'debian' => status['debian_installed'] == true,
       _ => status['openbox_installed'] == true,
     };
 
     setState(() {
+      _selectionFromStatus = true;
       _isActionInProgress = true;
       _lastError = null;
     });
 
     try {
       if (!isInstalled) {
-        if (!await _runInstall(_selectedWm)) return;
+        if (!await _runInstall(targetWm)) return;
       }
       if (!mounted) return;
       setState(() {
         _installFraction = null;
-        final wmLabel = _selectedWm == 'debian'
+        final wmLabel = targetWm == 'debian'
             ? 'Debian XFCE4'
-            : (_selectedWm == 'xfce4' ? 'XFCE4' : 'Openbox');
+            : (targetWm == 'xfce4' ? 'XFCE4' : 'Openbox');
         _statusMessage = 'Starting the desktop: Xvfb, $wmLabel, '
             'x11vnc and noVNC. This can take a minute under emulation...';
       });
 
       await vm.startDesktop(
-        resolution: _selectedResolution,
-        wm: _selectedWm,
+        resolution: targetRes,
+        wm: targetWm,
       );
 
       if (!mounted) return;
@@ -811,7 +821,12 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                   onChanged: isDesktopRunning
                       ? null
                       : (val) {
-                          if (val != null) setState(() => _selectedResolution = val);
+                          if (val != null) {
+                            setState(() {
+                              _selectedResolution = val;
+                              _selectionFromStatus = true;
+                            });
+                          }
                         },
                 ),
               ),
@@ -844,7 +859,10 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                     borderRadius: BorderRadius.circular(10),
                     onTap: isDesktopRunning
                         ? null
-                        : () => setState(() => _selectedWm = wm.value),
+                        : () => setState(() {
+                            _selectedWm = wm.value;
+                            _selectionFromStatus = true;
+                          }),
                     child: Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(

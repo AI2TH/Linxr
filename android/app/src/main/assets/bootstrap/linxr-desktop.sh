@@ -1572,15 +1572,22 @@ start_dbus() {
         sleep 0.3
         _i=$((_i + 1))
     done
-    # Pre-start xfconfd on the session bus so xfce4-panel/xfdesktop never
-    # race D-Bus service activation and fall back to an empty panel layout.
+    # Pre-start xfconfd and wait until org.xfce.Xfconf is answering on D-Bus so
+    # xfwm4/panel/xfdesktop never hit GLib's 25s sync proxy timeout under TCG.
     if [ -S "$STATE_DIR/dbus.sock" ]; then
         for _xfc in /usr/lib/xfce4/xfconf/xfconfd \
                     /usr/lib/aarch64-linux-gnu/xfce4/xfconf/xfconfd \
                     /usr/libexec/xfconfd; do
             if [ -x "$_xfc" ]; then
                 "$_xfc" </dev/null >>"$LOG_DIR/dbus.log" 2>&1 &
-                sleep 0.4
+                _xi=0
+                while [ "$_xi" -lt 20 ]; do
+                    if have xfconf-query && xfconf-query -c xfce4-panel -l >/dev/null 2>&1; then
+                        break
+                    fi
+                    sleep 1
+                    _xi=$((_xi + 1))
+                done
                 break
             fi
         done
@@ -1797,21 +1804,21 @@ except Exception:
         setup_xfce_config "$DEBIAN_ROOT"
         start_wm
         wait_alive wm 2 || return 1
-        wait_proc_settle wm 20 || return 1
+        wait_proc_settle wm 35 || return 1
         start_panel
-        wait_proc_settle panel 25 || return 1
+        wait_proc_settle panel 45 || return 1
         start_xfdesktop
-        wait_proc_settle xfdesktop 15 || return 1
+        wait_proc_settle xfdesktop 35 || return 1
         start_xfsettingsd
     elif [ "$WM" = "xfce4" ]; then
         setup_xfce_config
         start_wm
         wait_alive wm 2 || return 1
-        wait_proc_settle wm 20 || return 1
+        wait_proc_settle wm 35 || return 1
         start_panel
-        wait_proc_settle panel 25 || return 1
+        wait_proc_settle panel 45 || return 1
         start_xfdesktop
-        wait_proc_settle xfdesktop 15 || return 1
+        wait_proc_settle xfdesktop 35 || return 1
         start_xfsettingsd
     else
         setup_openbox_config

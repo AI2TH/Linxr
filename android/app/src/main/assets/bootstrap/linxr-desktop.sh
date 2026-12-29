@@ -1620,8 +1620,10 @@ start_component() {
 wait_proc_settle() {
     # wait_proc_settle NAME MAX_SEC: wait until NAME finishes heavy startup CPU
     # (three consecutive sleeping snapshots after at least 10s), exits, or times out.
+    # Measure real wall-clock seconds so TCG CPU load cannot stretch MAX_SEC by 5x.
     _name=$1
     _max=${2:-60}
+    _start_ts=$(date +%s)
     _elapsed=0
     _slept=0
     echo "waiting for $_name to settle" >"$STATE_DIR/stage"
@@ -1642,7 +1644,7 @@ wait_proc_settle() {
             *) _slept=0 ;;
         esac
         sleep 2
-        _elapsed=$((_elapsed + 2))
+        _elapsed=$(($(date +%s) - _start_ts))
     done
     return 0
 }
@@ -1687,21 +1689,21 @@ except Exception:
         setup_xfce_config "$DEBIAN_ROOT"
         start_wm
         wait_alive wm 2 || return 1
-        wait_proc_settle wm 90 || return 1
+        wait_proc_settle wm 20 || return 1
         start_panel
-        wait_proc_settle panel 120 || return 1
+        wait_proc_settle panel 25 || return 1
         start_xfdesktop
-        wait_proc_settle xfdesktop 90 || return 1
+        wait_proc_settle xfdesktop 15 || return 1
         start_xfsettingsd
     elif [ "$WM" = "xfce4" ]; then
         setup_xfce_config
         start_wm
         wait_alive wm 2 || return 1
-        wait_proc_settle wm 90 || return 1
+        wait_proc_settle wm 20 || return 1
         start_panel
-        wait_proc_settle panel 120 || return 1
+        wait_proc_settle panel 25 || return 1
         start_xfdesktop
-        wait_proc_settle xfdesktop 90 || return 1
+        wait_proc_settle xfdesktop 15 || return 1
         start_xfsettingsd
     else
         setup_openbox_config
@@ -1984,10 +1986,11 @@ cmd_start() {
         "$SELF" _supervise </dev/null >>"$LOG_DIR/desktop.log" 2>&1 &
     fi
 
+    _start_ts=$(date +%s)
     _i=0
     while [ "$_i" -lt "$START_TIMEOUT" ]; do
         sleep 2
-        _i=$((_i + 2))
+        _i=$(($(date +%s) - _start_ts))
         case "$(get_phase)" in
             running|degraded)
                 if desktop_healthy; then

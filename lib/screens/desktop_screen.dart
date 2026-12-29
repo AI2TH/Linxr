@@ -17,6 +17,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
   String _selectedResolution = '1280x720';
   String _selectedWm = 'openbox';
   bool _isActionInProgress = false;
+  bool _isStoppingDesktop = false;
   String? _statusMessage;
   // Install progress 0..1 while packages are being installed.
   double? _installFraction;
@@ -224,6 +225,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
     final vm = context.read<VmState>();
     setState(() {
       _isActionInProgress = true;
+      _isStoppingDesktop = true;
       _statusMessage = 'Stopping Virtual Desktop...';
     });
 
@@ -237,6 +239,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
       if (mounted) {
         setState(() {
           _isActionInProgress = false;
+          _isStoppingDesktop = false;
           _statusMessage = null;
         });
       }
@@ -685,7 +688,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                onPressed: _isActionInProgress ? null : () => _openViewer(),
+                onPressed: _isStoppingDesktop ? null : () => _openViewer(),
               ),
               const SizedBox(height: 10),
               Row(
@@ -702,7 +705,7 @@ class _DesktopScreenState extends State<DesktopScreen> with WidgetsBindingObserv
                           borderRadius: BorderRadius.circular(10),
                         ),
                       ),
-                      onPressed: _isActionInProgress ? null : () => _openViewer(external: true),
+                      onPressed: _isStoppingDesktop ? null : () => _openViewer(external: true),
                     ),
                   ),
                   const SizedBox(width: 10),

@@ -988,10 +988,14 @@ class VmApiHandler(BaseHTTPRequestHandler):
                 self._send_error(409, "Another desktop start is already in progress")
                 return
             try:
-                # Blocks until every component is up or one has failed (the
-                # script waits up to 420 s), so a 200 means the desktop works.
+                # Blocks until core components are up or one has failed, so a
+                # 200 means the desktop works.
                 rc, result, err = _run_desktop_cmd(["start", resolution, wm], DESKTOP_START_TIMEOUT)
             except subprocess.TimeoutExpired:
+                status = _get_desktop_status()
+                if status.get("running"):
+                    self._send_json(200, status)
+                    return
                 timeout_msg = f"The desktop did not start within {DESKTOP_START_TIMEOUT} s. See the desktop log."
                 try:
                     _run_desktop_cmd(["stop", "--keep-error"], 45)

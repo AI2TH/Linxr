@@ -329,6 +329,10 @@ write_browser_wrapper() {
     mkdir -p "$_r/usr/local/bin" "$_r/usr/share/applications"
     cat >"$_r/usr/local/bin/linxr-browser.tmp" <<'BEOF'
 #!/bin/sh
+export GTK_USE_PORTAL=0
+export GIO_USE_VFS=local
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
 if command -v chromium >/dev/null 2>&1; then
     exec chromium --no-sandbox --disable-dev-shm-usage --disable-gpu "$@"
 elif command -v chromium-browser >/dev/null 2>&1; then
@@ -414,15 +418,15 @@ setup_xfce_config() {
     write_wallpaper
     [ -n "$_r" ] && [ -s /etc/linxr/wallpaper.png ] && cp /etc/linxr/wallpaper.png "$_r/etc/linxr/wallpaper.png" 2>/dev/null || true
     _xc="$_r/root/.config/xfce4/xfconf/xfce-perchannel-xml"
-    _xfce_v4_flag="$_r/etc/linxr/.xfce_defaults_v4"
-    if [ ! -f "$_xfce_v4_flag" ]; then
+    _xfce_v5_flag="$_r/etc/linxr/.xfce_defaults_v5"
+    if [ ! -f "$_xfce_v5_flag" ]; then
         rm -f "$_r/root/Desktop/Terminal.desktop" "$_r/root/Desktop/Files.desktop" "$_r/root/Desktop/SharedFolder.desktop" \
               "$_r/root/Desktop/Editor.desktop" "$_r/root/Desktop/Calculator.desktop" \
               "$_r/root/Desktop/Browser.desktop" "$_r/root/Desktop/Images.desktop" "$_r/root/Desktop/AppFinder.desktop" \
               "$_r/root/.config/gtk-3.0/settings.ini" "$_r/root/.config/gtk-3.0/gtk.css" \
               "$_r/root/.config/xfce4/panel/whiskermenu-1.rc" \
               "$_xc/xfce4-desktop.xml" "$_xc/xfce4-panel.xml" "$_xc/xfwm4.xml" "$_xc/xsettings.xml"
-        touch "$_xfce_v4_flag"
+        touch "$_xfce_v5_flag"
     fi
 
     write_managed "$_r/root/Desktop/Browser.desktop" <<EOF
@@ -517,7 +521,7 @@ Type=Application
 Name=All Applications
 Comment=Browse installed desktop apps
 Exec=xfce4-appfinder
-Icon=xfce4-appfinder
+Icon=org.xfce.appfinder
 Path=/root
 Terminal=false
 StartupNotify=true
@@ -1105,19 +1109,22 @@ PRELOADEOF
     rm -f "$PRELOAD_SO.tmp" 2>/dev/null || true
 }
 
-# Lightweight pure-stdlib HTTP + RFC-6455 WebSocket-to-TCP proxy for noVNC.
-# Avoids importing ssl / http.server / urllib / websockify (~107s under TCG).
+# Lightweight pure-stdlib single-process non-blocking HTTP (with gzip cache) +
+# RFC-6455 WebSocket-to-TCP proxy for noVNC.
+# Avoids ssl / http.server / urllib (~107s import under TCG) and avoids
+# spawning per-connection threads under 1-vCPU QEMU TCG.
 write_novnc_proxy() {
     cat <<'PROXYEOF' >/usr/local/bin/linxr-novnc-proxy
 #!/usr/bin/env python3
 import base64
+import gzip
 import hashlib
 import os
-import select
+import selectors
 import socket
 import struct
 import sys
-import threading
+import time
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MIME = {
@@ -1138,104 +1145,7 @@ MIME = {
     ".wav": "audio/wav",
     ".mp3": "audio/mpeg",
 }
-
-
-class _BufferedSock:
-    def __init__(self, sock, initial=b""):
-        self.sock = sock
-        self.buf = bytearray(initial)
-
-    def recv_exact(self, n):
-        while len(self.buf) < n:
-            chunk = self.sock.recv(n - len(self.buf))
-            if not chunk:
-                return None
-            self.buf.extend(chunk)
-        out = bytes(self.buf[:n])
-        del self.buf[:n]
-        return out
-
-
-def _ws_send_frame(sock, opcode, payload=b""):
-    n = len(payload)
-    if n < 126:
-        hdr = struct.pack("!BB", 0x80 | opcode, n)
-    elif n < 65536:
-        hdr = struct.pack("!BBH", 0x80 | opcode, 126, n)
-    else:
-        hdr = struct.pack("!BBQ", 0x80 | opcode, 127, n)
-    sock.sendall(hdr + payload)
-
-
-def _ws_read_frame(bsock):
-    hdr = bsock.recv_exact(2)
-    if not hdr:
-        return None
-    b1, b2 = hdr[0], hdr[1]
-    opcode = b1 & 0x0F
-    masked = (b2 & 0x80) != 0
-    plen = b2 & 0x7F
-    if plen == 126:
-        ext = bsock.recv_exact(2)
-        if not ext:
-            return None
-        plen = struct.unpack("!H", ext)[0]
-    elif plen == 127:
-        ext = bsock.recv_exact(8)
-        if not ext:
-            return None
-        plen = struct.unpack("!Q", ext)[0]
-    mask = bsock.recv_exact(4) if masked else b""
-    if masked and not mask:
-        return None
-    payload = bsock.recv_exact(plen) if plen else b""
-    if plen and payload is None:
-        return None
-    if masked and plen:
-        m = mask * (plen // 4 + 1)
-        payload = (int.from_bytes(payload, "big") ^ int.from_bytes(m[:plen], "big")).to_bytes(plen, "big")
-    return opcode, payload
-
-
-def _bridge_ws_to_tcp(bsock, vnc, stop):
-    try:
-        while not stop.is_set():
-            frame = _ws_read_frame(bsock)
-            if frame is None:
-                break
-            op, data = frame
-            if op == 8:
-                try:
-                    _ws_send_frame(bsock.sock, 8)
-                except OSError:
-                    pass
-                break
-            if op == 9:
-                _ws_send_frame(bsock.sock, 10, data)
-            elif op in (0, 1, 2) and data:
-                vnc.sendall(data)
-    except OSError:
-        pass
-    finally:
-        stop.set()
-
-
-def _bridge_tcp_to_ws(ws, vnc, stop):
-    try:
-        while not stop.is_set():
-            r, _, _ = select.select([vnc], [], [], 1.0)
-            if not r:
-                continue
-            data = vnc.recv(65536)
-            if not data:
-                break
-            _ws_send_frame(ws, 2, data)
-    except OSError:
-        pass
-    finally:
-        stop.set()
-
-
+COMPRESS_EXTS = {".html", ".htm", ".js", ".mjs", ".css", ".svg", ".json"}
 _STATIC_CACHE = {}
 
 
@@ -1247,119 +1157,234 @@ def _read_static(full):
     ctype = MIME.get(ext, "application/octet-stream")
     with open(full, "rb") as f:
         body = f.read()
+    gz = None
+    if ext in COMPRESS_EXTS and len(body) > 512:
+        compressed = gzip.compress(body, compresslevel=5)
+        if len(compressed) < len(body):
+            gz = compressed
+    entry = (ctype, body, gz)
     if len(_STATIC_CACHE) < 256 and len(body) <= 524288:
-        _STATIC_CACHE[full] = (ctype, body)
-    return ctype, body
+        _STATIC_CACHE[full] = entry
+    return entry
 
 
-def _handle_client(conn, web_root, target_host, target_port):
-    root_real = os.path.realpath(web_root)
+def _ws_encode_frame(opcode, payload=b""):
+    n = len(payload)
+    if n < 126:
+        hdr = struct.pack("!BB", 0x80 | opcode, n)
+    elif n < 65536:
+        hdr = struct.pack("!BBH", 0x80 | opcode, 126, n)
+    else:
+        hdr = struct.pack("!BBQ", 0x80 | opcode, 127, n)
+    return hdr + payload
+
+
+def _ws_pop_frame(buf):
+    if len(buf) < 2:
+        return None
+    b1, b2 = buf[0], buf[1]
+    opcode = b1 & 0x0F
+    masked = (b2 & 0x80) != 0
+    plen = b2 & 0x7F
+    pos = 2
+    if plen == 126:
+        if len(buf) < 4:
+            return None
+        plen = struct.unpack("!H", buf[2:4])[0]
+        pos = 4
+    elif plen == 127:
+        if len(buf) < 10:
+            return None
+        plen = struct.unpack("!Q", buf[2:10])[0]
+        pos = 10
+    mask_len = 4 if masked else 0
+    if len(buf) < pos + mask_len + plen:
+        return None
+    mask = bytes(buf[pos:pos + 4]) if masked else b""
+    start = pos + mask_len
+    payload = bytes(buf[start:start + plen])
+    del buf[:start + plen]
+    if masked and plen:
+        m = mask * (plen // 4 + 1)
+        payload = (int.from_bytes(payload, "big") ^ int.from_bytes(m[:plen], "big")).to_bytes(plen, "big")
+    return opcode, payload
+
+
+class _Conn:
+    __slots__ = ("sock", "role", "peer", "in_buf", "out_buf", "want_close", "last_active", "closed")
+
+    def __init__(self, sock, role):
+        self.sock = sock
+        self.role = role
+        self.peer = None
+        self.in_buf = bytearray()
+        self.out_buf = bytearray()
+        self.want_close = False
+        self.last_active = time.monotonic()
+        self.closed = False
+
+
+def _sync_interest(sel, c):
+    if c.closed:
+        return
+    events = selectors.EVENT_READ | (selectors.EVENT_WRITE if c.out_buf else 0)
     try:
-        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        conn.settimeout(15.0)
-        buf = b""
-        while True:
-            while b"\r\n\r\n" not in buf and len(buf) < 16384:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    return
-                buf += chunk
-            if b"\r\n\r\n" not in buf:
-                return
-            head, _, buf = buf.partition(b"\r\n\r\n")
-            lines = head.decode("iso-8859-1", errors="replace").split("\r\n")
-            if not lines or " " not in lines[0]:
-                return
-            parts = lines[0].split()
-            if len(parts) < 2:
-                return
-            method, req_path = parts[0].upper(), parts[1]
-            http_ver = parts[2].upper() if len(parts) > 2 else "HTTP/1.1"
-            headers = {}
-            for line in lines[1:]:
-                if ":" in line:
-                    k, v = line.split(":", 1)
-                    headers[k.strip().lower()] = v.strip()
+        key = sel.get_key(c.sock)
+        if key.events != events:
+            sel.modify(c.sock, events, c)
+    except (KeyError, ValueError, OSError):
+        pass
 
-            if headers.get("upgrade", "").lower() == "websocket":
-                key = headers.get("sec-websocket-key", "")
-                if not key:
-                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
-                    return
-                try:
-                    vnc = socket.create_connection((target_host, target_port), timeout=5.0)
-                    vnc.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    vnc.settimeout(None)
-                except OSError:
-                    conn.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-                    return
-                accept = base64.b64encode(hashlib.sha1(key.encode("ascii") + GUID).digest()).decode("ascii")
-                resp = [
-                    "HTTP/1.1 101 Switching Protocols",
-                    "Upgrade: websocket",
-                    "Connection: Upgrade",
-                    f"Sec-WebSocket-Accept: {accept}",
-                ]
-                protos = [p.strip() for p in headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
-                if "binary" in protos:
-                    resp.append("Sec-WebSocket-Protocol: binary")
-                elif protos:
-                    resp.append(f"Sec-WebSocket-Protocol: {protos[0]}")
-                conn.sendall(("\r\n".join(resp) + "\r\n\r\n").encode("ascii"))
-                conn.settimeout(None)
-                bsock = _BufferedSock(conn, buf)
-                stop = threading.Event()
-                t1 = threading.Thread(target=_bridge_ws_to_tcp, args=(bsock, vnc, stop), daemon=True)
-                t2 = threading.Thread(target=_bridge_tcp_to_ws, args=(conn, vnc, stop), daemon=True)
-                t1.start()
-                t2.start()
-                t1.join()
-                t2.join()
-                try:
-                    vnc.close()
-                except OSError:
-                    pass
-                return
 
-            if method not in ("GET", "HEAD"):
-                conn.sendall(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                return
-
-            conn_hdr = headers.get("connection", "").lower()
-            keep_alive = ("close" not in conn_hdr) and (http_ver != "HTTP/1.0" or "keep-alive" in conn_hdr)
-            conn_resp = "keep-alive" if keep_alive else "close"
-
-            clean = req_path.split("?", 1)[0].split("#", 1)[0]
-            if clean == "/":
-                clean = "/vnc.html"
-            rel = clean.lstrip("/")
-            full = os.path.realpath(os.path.join(web_root, rel))
-            if not (full == root_real or full.startswith(root_real + os.sep)) or not os.path.isfile(full):
-                conn.sendall(
-                    f"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: {conn_resp}\r\n\r\nNot Found".encode("ascii")
-                )
-                if not keep_alive:
-                    return
-                continue
-            ctype, body = _read_static(full)
-            cache_ctrl = "no-cache" if clean.endswith((".html", ".htm")) else "public, max-age=86400"
-            hdr = (
-                f"HTTP/1.1 200 OK\r\n"
-                f"Content-Type: {ctype}\r\n"
-                f"Content-Length: {len(body)}\r\n"
-                f"Cache-Control: {cache_ctrl}\r\n"
-                f"Connection: {conn_resp}\r\n\r\n"
-            ).encode("ascii")
-            conn.sendall(hdr if method == "HEAD" else hdr + body)
-            if not keep_alive:
-                return
+def _close_conn(sel, c, close_peer=True):
+    if c.closed:
+        return
+    c.closed = True
+    peer = c.peer
+    c.peer = None
+    try:
+        sel.unregister(c.sock)
+    except (KeyError, ValueError, OSError):
+        pass
+    try:
+        c.sock.close()
     except OSError:
         pass
-    finally:
-        try:
-            conn.close()
-        except OSError:
-            pass
+    if close_peer and peer is not None and not peer.closed:
+        peer.peer = None
+        if peer.out_buf:
+            peer.want_close = True
+            _sync_interest(sel, peer)
+        else:
+            _close_conn(sel, peer, close_peer=False)
+
+
+def _drain_ws(sel, c):
+    while c.role == "ws" and not c.closed:
+        frame = _ws_pop_frame(c.in_buf)
+        if frame is None:
+            break
+        op, data = frame
+        if op == 8:
+            c.out_buf.extend(_ws_encode_frame(8))
+            c.want_close = True
+            _sync_interest(sel, c)
+            if c.peer is not None:
+                _close_conn(sel, c.peer, close_peer=False)
+                c.peer = None
+            return
+        if op == 9:
+            c.out_buf.extend(_ws_encode_frame(10, data))
+            _sync_interest(sel, c)
+        elif op in (0, 1, 2) and data and c.peer is not None and not c.peer.closed:
+            c.peer.out_buf.extend(data)
+            _sync_interest(sel, c.peer)
+
+
+def _handle_http(sel, c, root_real, target_host, target_port):
+    while c.role == "http" and not c.closed:
+        sep = c.in_buf.find(b"\r\n\r\n")
+        if sep == -1:
+            if len(c.in_buf) > 32768:
+                c.want_close = True
+            return
+        head = bytes(c.in_buf[:sep])
+        del c.in_buf[:sep + 4]
+
+        lines = head.decode("iso-8859-1", errors="replace").split("\r\n")
+        if not lines or " " not in lines[0]:
+            c.want_close = True
+            return
+        parts = lines[0].split()
+        if len(parts) < 2:
+            c.want_close = True
+            return
+        method, req_path = parts[0].upper(), parts[1]
+        http_ver = parts[2].upper() if len(parts) > 2 else "HTTP/1.1"
+        headers = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+
+        if headers.get("upgrade", "").lower() == "websocket":
+            key = headers.get("sec-websocket-key", "")
+            if not key:
+                c.out_buf.extend(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                c.want_close = True
+                return
+            try:
+                vnc = socket.create_connection((target_host, target_port), timeout=3.0)
+                vnc.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                vnc.setblocking(False)
+            except OSError:
+                c.out_buf.extend(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                c.want_close = True
+                return
+            accept = base64.b64encode(hashlib.sha1(key.encode("ascii") + GUID).digest()).decode("ascii")
+            resp = [
+                "HTTP/1.1 101 Switching Protocols",
+                "Upgrade: websocket",
+                "Connection: Upgrade",
+                f"Sec-WebSocket-Accept: {accept}",
+            ]
+            protos = [p.strip() for p in headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+            if "binary" in protos:
+                resp.append("Sec-WebSocket-Protocol: binary")
+            elif protos:
+                resp.append(f"Sec-WebSocket-Protocol: {protos[0]}")
+            c.out_buf.extend(("\r\n".join(resp) + "\r\n\r\n").encode("ascii"))
+            c.role = "ws"
+            vc = _Conn(vnc, "vnc")
+            c.peer = vc
+            vc.peer = c
+            sel.register(vnc, selectors.EVENT_READ, vc)
+            if c.in_buf:
+                _drain_ws(sel, c)
+            return
+
+        if method not in ("GET", "HEAD"):
+            c.out_buf.extend(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            c.want_close = True
+            return
+
+        conn_hdr = headers.get("connection", "").lower()
+        keep_alive = ("close" not in conn_hdr) and (http_ver != "HTTP/1.0" or "keep-alive" in conn_hdr)
+        conn_resp = "keep-alive" if keep_alive else "close"
+
+        clean = req_path.split("?", 1)[0].split("#", 1)[0]
+        if clean == "/":
+            clean = "/vnc.html"
+        rel = clean.lstrip("/")
+        full = os.path.realpath(os.path.join(root_real, rel))
+        if not (full == root_real or full.startswith(root_real + os.sep)) or not os.path.isfile(full):
+            c.out_buf.extend(
+                f"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: {conn_resp}\r\n\r\nNot Found".encode("ascii")
+            )
+            if not keep_alive:
+                c.want_close = True
+                return
+            continue
+
+        ctype, raw_body, gz_body = _read_static(full)
+        use_gz = gz_body is not None and "gzip" in headers.get("accept-encoding", "").lower()
+        payload = gz_body if use_gz else raw_body
+        cache_ctrl = "no-cache" if clean.endswith((".html", ".htm")) else "public, max-age=86400"
+        enc_hdr = "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n" if use_gz else ""
+        hdr = (
+            f"HTTP/1.1 200 OK\r\n"
+            f"Content-Type: {ctype}\r\n"
+            f"Content-Length: {len(payload)}\r\n"
+            f"{enc_hdr}"
+            f"Cache-Control: {cache_ctrl}\r\n"
+            f"Connection: {conn_resp}\r\n\r\n"
+        ).encode("ascii")
+        c.out_buf.extend(hdr)
+        if method != "HEAD":
+            c.out_buf.extend(payload)
+        if not keep_alive:
+            c.want_close = True
+            return
 
 
 def main():
@@ -1367,18 +1392,87 @@ def main():
     listen_port = int(sys.argv[2]) if len(sys.argv) > 2 else 6080
     target_host = sys.argv[3] if len(sys.argv) > 3 else "127.0.0.1"
     target_port = int(sys.argv[4]) if len(sys.argv) > 4 else 5900
+    root_real = os.path.realpath(web_root)
+
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", listen_port))
-    srv.listen(64)
+    srv.listen(128)
+    srv.setblocking(False)
+
+    sel = selectors.DefaultSelector()
+    sel.register(srv, selectors.EVENT_READ, None)
     print(f"linxr-novnc-proxy listening on 0.0.0.0:{listen_port} -> {target_host}:{target_port}", flush=True)
+
+    last_sweep = time.monotonic()
     while True:
-        conn, _ = srv.accept()
-        threading.Thread(
-            target=_handle_client,
-            args=(conn, web_root, target_host, target_port),
-            daemon=True,
-        ).start()
+        events = sel.select(timeout=2.0)
+        now = time.monotonic()
+        for key, mask in events:
+            c = key.data
+            if c is None:
+                while True:
+                    try:
+                        conn, _ = srv.accept()
+                    except (BlockingIOError, OSError):
+                        break
+                    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    conn.setblocking(False)
+                    nc = _Conn(conn, "http")
+                    sel.register(conn, selectors.EVENT_READ, nc)
+                continue
+
+            if c.closed:
+                continue
+
+            if mask & selectors.EVENT_READ:
+                try:
+                    chunk = c.sock.recv(65536)
+                except BlockingIOError:
+                    chunk = None
+                except OSError:
+                    _close_conn(sel, c)
+                    continue
+                if chunk == b"":
+                    _close_conn(sel, c)
+                    continue
+                if chunk:
+                    c.last_active = now
+                    if c.role == "vnc":
+                        if c.peer is not None and not c.peer.closed:
+                            c.peer.out_buf.extend(_ws_encode_frame(2, chunk))
+                            _sync_interest(sel, c.peer)
+                    elif c.role == "ws":
+                        c.in_buf.extend(chunk)
+                        _drain_ws(sel, c)
+                    else:
+                        c.in_buf.extend(chunk)
+                        _handle_http(sel, c, root_real, target_host, target_port)
+
+            if not c.closed and (mask & selectors.EVENT_WRITE) and c.out_buf:
+                try:
+                    sent = c.sock.send(c.out_buf)
+                    if sent > 0:
+                        del c.out_buf[:sent]
+                        c.last_active = now
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    _close_conn(sel, c)
+                    continue
+
+            if not c.closed:
+                if c.want_close and not c.out_buf:
+                    _close_conn(sel, c)
+                else:
+                    _sync_interest(sel, c)
+
+        if now - last_sweep >= 5.0:
+            last_sweep = now
+            for key in list(sel.get_map().values()):
+                c = key.data
+                if c is not None and not c.closed and c.role == "http" and (now - c.last_active) > 20.0:
+                    _close_conn(sel, c)
 
 
 if __name__ == "__main__":
@@ -1467,6 +1561,7 @@ start_xvfb() {
 start_dbus() {
     have dbus-daemon || return 0
     dbus-uuidgen --ensure 2>/dev/null || true
+    killall -KILL xfconfd 2>/dev/null || true
     rm -f "$STATE_DIR/dbus.sock"
     spawn dbus dbus-daemon --session --nofork --nopidfile --address="unix:path=$STATE_DIR/dbus.sock"
     DBUS_SESSION_BUS_ADDRESS="unix:path=$STATE_DIR/dbus.sock"
@@ -1477,6 +1572,19 @@ start_dbus() {
         sleep 0.3
         _i=$((_i + 1))
     done
+    # Pre-start xfconfd on the session bus so xfce4-panel/xfdesktop never
+    # race D-Bus service activation and fall back to an empty panel layout.
+    if [ -S "$STATE_DIR/dbus.sock" ]; then
+        for _xfc in /usr/lib/xfce4/xfconf/xfconfd \
+                    /usr/lib/aarch64-linux-gnu/xfce4/xfconf/xfconfd \
+                    /usr/libexec/xfconfd; do
+            if [ -x "$_xfc" ]; then
+                "$_xfc" </dev/null >>"$LOG_DIR/dbus.log" 2>&1 &
+                sleep 0.4
+                break
+            fi
+        done
+    fi
 }
 
 bind_once() {
@@ -1730,12 +1838,14 @@ teardown() {
         sleep 0.3
         _i=$((_i + 1))
     done
+    killall -TERM xfconfd 2>/dev/null || true
     for _c in websockify x11vnc xfdesktop panel wm xfsettingsd dbus xvfb; do
         _p=$(read_pid "$_c")
         pid_alive "$_p" && kill -KILL "$_p" 2>/dev/null
         [ -n "$_p" ] && wait "$_p" 2>/dev/null
         rm -f "$STATE_DIR/$_c.pid" "$STATE_DIR/$_c.restarts"
     done
+    killall -KILL xfconfd 2>/dev/null || true
     umount_debian
     comp_alive xvfb || rm -f "$X_LOCK" "$X_SOCKET"
     rm -f "$STATE_DIR/dbus.sock" "$STATE_DIR/dbus.env"
@@ -1773,7 +1883,8 @@ cmd_supervise() {
     echo $$ >"$STATE_DIR/monitor.pid" || exit 1
     RES=$(get_res)
     WM=$(get_wm)
-    export HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0
+    export HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local
+    [ "$WM" = "xfce4" ] || [ "$WM" = "debian" ] && export XDG_CURRENT_DESKTOP=XFCE
     mkdir -p "$STATE_DIR/no-glycin" "$STATE_DIR/xdg"
     chmod 700 "$STATE_DIR/xdg" 2>/dev/null || true
     export GLYCIN_DATA_DIR="$STATE_DIR/no-glycin"
@@ -2181,7 +2292,7 @@ launch_detached() {
                     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
                     XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
                     XDG_DATA_DIRS="/usr/local/share:/usr/share" \
-                    NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
+                    NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local XDG_CURRENT_DESKTOP=XFCE \
                     DOCKER_HOST="unix:///run/host/docker.sock" \
                     chroot "$DEBIAN_ROOT" "$@"
             fi
@@ -2192,12 +2303,13 @@ launch_detached() {
                 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
                 XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
                 XDG_DATA_DIRS="/usr/local/share:/usr/share" \
-                NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
+                NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local XDG_CURRENT_DESKTOP=XFCE \
                 DOCKER_HOST="unix:///run/host/docker.sock" \
                 chroot "$DEBIAN_ROOT" "$@"
         fi
         cd /root 2>/dev/null || cd /
         export DISPLAY="$DISPLAY_NUM" HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
+               GTK_USE_PORTAL=0 GIO_USE_VFS=local XDG_CURRENT_DESKTOP=XFCE \
                GLYCIN_DATA_DIR="$STATE_DIR/no-glycin" XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
                XDG_DATA_DIRS="/usr/local/share:/usr/share"
         [ -r "$PRELOAD_SO" ] && export LD_PRELOAD="$PRELOAD_SO${LD_PRELOAD:+:$LD_PRELOAD}"

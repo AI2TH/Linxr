@@ -67,7 +67,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   // Auto defaults — mirrors VmManager.kt logic
-  int get _autoVcpu => max(1, (_device?.cores ?? 4) ~/ 2);
+  int get _autoVcpu => _device?.autoVcpu ?? max(1, (_device?.cores ?? 4) ~/ 2);
   int get _autoRamMb {
     final total = _device?.totalRamMb ?? 4096;
     return max(512, total ~/ 4);

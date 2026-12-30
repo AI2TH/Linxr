@@ -30,6 +30,7 @@ class VmPlatform {
           await _channel.invokeMethod('getDeviceInfo');
       return DeviceInfo(
         cores:         (raw['cores']         as num?)?.toInt() ?? 4,
+        autoVcpu:      (raw['autoVcpu']      as num?)?.toInt(),
         totalRamMb:    (raw['totalRamMb']    as num?)?.toInt() ?? 4096,
         freeStorageGb: (raw['freeStorageGb'] as num?)?.toInt() ?? 32,
         autoDiskGb:    (raw['autoDiskGb']    as num?)?.toInt() ?? DeviceInfo.defaultAutoDiskGb,
@@ -519,6 +520,7 @@ class VmBackendStatus {
 
 class DeviceInfo {
   final int cores;
+  final int? autoVcpu;
   final int totalRamMb;
   final int freeStorageGb;
 
@@ -532,6 +534,7 @@ class DeviceInfo {
 
   const DeviceInfo({
     required this.cores,
+    this.autoVcpu,
     required this.totalRamMb,
     required this.freeStorageGb,
     this.autoDiskGb = defaultAutoDiskGb,

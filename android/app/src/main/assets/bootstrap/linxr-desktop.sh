@@ -331,6 +331,8 @@ write_browser_wrapper() {
 #!/bin/sh
 export GTK_USE_PORTAL=0
 export GIO_USE_VFS=local
+export GDK_GL=disable
+export LIBGL_DRIVERS_PATH=/nonexistent
 export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 if command -v chromium >/dev/null 2>&1; then
@@ -1501,6 +1503,7 @@ spawn_gtk() {
     _name=$1
     shift
     (
+        export GDK_GL=disable LIBGL_DRIVERS_PATH=/nonexistent
         [ -r "$PRELOAD_SO" ] && export LD_PRELOAD="$PRELOAD_SO${LD_PRELOAD:+:$LD_PRELOAD}"
         exec "$@"
     ) </dev/null >>"$LOG_DIR/$_name.log" 2>&1 &
@@ -1645,6 +1648,8 @@ spawn_guest_gtk() {
                 NO_AT_BRIDGE=1 \
                 GTK_A11Y=none \
                 QT_ACCESSIBILITY=0 \
+                GDK_GL=disable \
+                LIBGL_DRIVERS_PATH=/nonexistent \
                 DOCKER_HOST="unix:///run/host/docker.sock" \
                 chroot "$DEBIAN_ROOT" "$@"
         ) </dev/null >>"$LOG_DIR/$_name.log" 2>&1 &
@@ -1890,7 +1895,7 @@ cmd_supervise() {
     echo $$ >"$STATE_DIR/monitor.pid" || exit 1
     RES=$(get_res)
     WM=$(get_wm)
-    export HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local
+    export HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local GDK_GL=disable LIBGL_DRIVERS_PATH=/nonexistent
     [ "$WM" = "xfce4" ] || [ "$WM" = "debian" ] && export XDG_CURRENT_DESKTOP=XFCE
     mkdir -p "$STATE_DIR/no-glycin" "$STATE_DIR/xdg"
     chmod 700 "$STATE_DIR/xdg" 2>/dev/null || true
@@ -1918,7 +1923,7 @@ cmd_supervise() {
     fi
 
     while :; do
-        sleep 5 &
+        sleep 15 &
         _sleep=$!
         wait "$_sleep" 2>/dev/null
         kill "$_sleep" 2>/dev/null
@@ -2299,7 +2304,7 @@ launch_detached() {
                     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
                     XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
                     XDG_DATA_DIRS="/usr/local/share:/usr/share" \
-                    NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local XDG_CURRENT_DESKTOP=XFCE \
+                    NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local GDK_GL=disable LIBGL_DRIVERS_PATH=/nonexistent XDG_CURRENT_DESKTOP=XFCE \
                     DOCKER_HOST="unix:///run/host/docker.sock" \
                     chroot "$DEBIAN_ROOT" "$@"
             fi
@@ -2310,13 +2315,13 @@ launch_detached() {
                 DBUS_SESSION_BUS_ADDRESS="unix:path=/run/host/linxr-desktop/dbus.sock" \
                 XDG_RUNTIME_DIR="/run/host/linxr-desktop/xdg" \
                 XDG_DATA_DIRS="/usr/local/share:/usr/share" \
-                NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local XDG_CURRENT_DESKTOP=XFCE \
+                NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 GTK_USE_PORTAL=0 GIO_USE_VFS=local GDK_GL=disable LIBGL_DRIVERS_PATH=/nonexistent XDG_CURRENT_DESKTOP=XFCE \
                 DOCKER_HOST="unix:///run/host/docker.sock" \
                 chroot "$DEBIAN_ROOT" "$@"
         fi
         cd /root 2>/dev/null || cd /
         export DISPLAY="$DISPLAY_NUM" HOME=/root NO_AT_BRIDGE=1 GTK_A11Y=none QT_ACCESSIBILITY=0 \
-               GTK_USE_PORTAL=0 GIO_USE_VFS=local XDG_CURRENT_DESKTOP=XFCE \
+               GTK_USE_PORTAL=0 GIO_USE_VFS=local GDK_GL=disable LIBGL_DRIVERS_PATH=/nonexistent XDG_CURRENT_DESKTOP=XFCE \
                GLYCIN_DATA_DIR="$STATE_DIR/no-glycin" XDG_RUNTIME_DIR="$STATE_DIR/xdg" \
                XDG_DATA_DIRS="/usr/local/share:/usr/share"
         [ -r "$PRELOAD_SO" ] && export LD_PRELOAD="$PRELOAD_SO${LD_PRELOAD:+:$LD_PRELOAD}"

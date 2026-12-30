@@ -800,8 +800,28 @@ class VmManager(private val context: Context) {
         return VM_DISK_SIZE_GB
     }
 
-    // Half of available cores, clamped to [2, 4] for multi-threaded TCG emulation
-    private fun dynamicVcpu(): Int = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+    // Match QEMU TCG vCPUs to physical performance cores so 2+6 big.LITTLE phones
+    // do not spill vCPUs onto efficiency cores and thrash guest kernel spinlocks.
+    private fun dynamicVcpu(): Int {
+        val total = Runtime.getRuntime().availableProcessors()
+        val caps = try {
+            File("/sys/devices/system/cpu")
+                .listFiles { f -> f.isDirectory && f.name.matches(Regex("cpu\\d+")) }
+                ?.mapNotNull { dir ->
+                    File(dir, "cpu_capacity").takeIf { it.canRead() }
+                        ?.readText()?.trim()?.toIntOrNull()
+                }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val candidate = if (caps.isNotEmpty()) {
+            val maxCap = caps.max()
+            caps.count { it * 10 >= maxCap * 7 }
+        } else {
+            total / 2
+        }
+        return candidate.coerceIn(2, 4).coerceAtMost(total.coerceAtLeast(1))
+    }
 
     // 25% of device total RAM in MB, clamped to [512, totalRam].
     private fun dynamicRamMb(): Int {
@@ -832,6 +852,7 @@ class VmManager(private val context: Context) {
         val freeStorageGb = ((stat.availableBlocksLong * stat.blockSizeLong) / (1024L * 1024 * 1024)).toInt()
         return mapOf(
             "cores"        to cores,
+            "autoVcpu"     to dynamicVcpu(),
             "totalRamMb"   to totalRamMb,
             "freeStorageGb" to freeStorageGb,
             // Size createUserImage() uses when Settings is on "Auto".
